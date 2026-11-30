@@ -17,6 +17,7 @@ from data_manager import InvocationResource
 from input_output import EyeFlowOutputPaths
 from pipeline_engine import InputAccess, InputUse, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
+from pipeline_engine.data.storage import segment_map_scratch_options
 from pipelines.topology_core.runner import prepared_topologies
 from pipelines.velocity.models import RetinalVelocity
 from pipelines.velocity.runner import velocity
@@ -434,7 +435,11 @@ def _segment_velocity_inputs(
             cycle_boundary_indexes=cycle_boundary_indexes,
             velocity_profile_fft=velocity_profile_fft,
             index_base=int(source_data.provenance["beat_index_base"]),
-            map_allocator=allocate if retain_velocity_maps else None,
+            map_allocator=(
+                lambda shape: allocate(
+                    shape, h5_options=segment_map_scratch_options(shape, frame_axis=1),
+                )
+            ) if retain_velocity_maps else None,
         )
     return results["artery"], results["vein"]
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from itertools import pairwise
+from time import perf_counter
 
 import numpy as np
 
@@ -18,6 +18,7 @@ from utils.logger import Logger
 
 _MAX_PARALLEL_SEGMENT_INTERPOLATIONS = 8
 _GPU_INTERPOLATION_SCRATCH_BYTES = 64 * 1024**2
+_HOST_INTERPOLATION_OUTPUT_BYTES = 128 * 1024**2
 # Short temporal FFTs are faster on the threaded CPU once host transfers and
 # serialization are included.
 _MIN_GPU_MAP_TIME_COUNT = 64
@@ -166,7 +167,10 @@ def interpolate_velocity_maps_per_beat(
     if time_count < _MIN_GPU_MAP_TIME_COUNT:
         backend = None
     if backend is not None:
-        Logger.log("Per-beat segment velocity-map interpolation backend: CuPy/CUDA.")
+        Logger.log(
+            f"Interpolating {len(indexed_rows)} per-beat velocity maps over "
+            f"{beat_count} beats with CuPy/CUDA."
+        )
 
     def interpolate_beat(job):
         radius_index, branch_index, index, beat_index = job
@@ -181,7 +185,8 @@ def interpolate_velocity_maps_per_beat(
         output[:, :, :, beat, branch, radius] = values
 
     if backend is not None:
-        for radius_index, branch_index, index in indexed_rows:
+        last_progress = perf_counter()
+        for completed, (radius_index, branch_index, index) in enumerate(indexed_rows, 1):
             try:
                 _interpolate_segment_gpu(
                     maps, boundaries, time_count, output, radius_index,
@@ -194,6 +199,10 @@ def interpolate_velocity_maps_per_beat(
                 )
                 for beat in range(beat_count):
                     write_beat(interpolate_beat((radius_index, branch_index, index, beat)))
+            now = perf_counter()
+            if completed == len(indexed_rows) or now - last_progress >= 5:
+                Logger.log(f"Per-beat velocity maps: {completed}/{len(indexed_rows)} segments complete.")
+                last_progress = now
         return output
 
     # FFT scratch and pending results are bounded independently of the public
@@ -248,20 +257,47 @@ def _interpolate_segment_gpu(
     batch_width = _GPU_INTERPOLATION_SCRATCH_BYTES // (bytes_per_pixel * max(y_count, 1))
     if batch_width < 1:
         raise MemoryError("One segment-map column exceeds the GPU interpolation scratch budget.")
-    for x_start in range(0, x_count, batch_width):
-        x_stop = min(x_count, x_start + batch_width)
-        source = cupy.asarray(maps[(*source_index, slice(None), slice(None), slice(x_start, x_stop))], dtype=cupy.float32)
-        results = cupy.empty((time_count, beat_count, y_count, x_stop - x_start), dtype=cupy.float32)
-        for beat_index, (start, stop) in enumerate(pairwise(boundaries)):
-            results[:, beat_index] = interpft_axis0(
-                source[int(start):int(stop) + 1],
-                time_count + 1,
-                array_module=cupy,
-            )[:-1]
-        output[x_start:x_stop, :, :, :, branch_index, radius_index] = (
-            cupy.asnumpy(results).transpose(3, 2, 0, 1)
-        )
-        del source, results
+
+    # The final HDF5 chunks span the full width and hold one beat. Assemble
+    # complete beats before writing to keep column batches from rewriting them.
+    beat_bytes = max(1, x_count * y_count * time_count * np.dtype(np.float32).itemsize)
+    buffer_beats = min(beat_count, _HOST_INTERPOLATION_OUTPUT_BYTES // beat_bytes)
+    assembled = (
+        np.empty((buffer_beats, x_count, y_count, time_count), dtype=np.float32)
+        if buffer_beats and not isinstance(output, np.ndarray) else None
+    )
+    beats_per_group = buffer_beats if assembled is not None else beat_count
+    for first in range(0, beat_count, beats_per_group):
+        last = min(beat_count, first + beats_per_group)
+        frame_start = int(boundaries[first])
+        frame_stop = int(boundaries[last]) + 1
+        for x_start in range(0, x_count, batch_width):
+            columns = slice(x_start, min(x_count, x_start + batch_width))
+            source = cupy.asarray(
+                maps[(*source_index, slice(frame_start, frame_stop), slice(None), columns)],
+                dtype=cupy.float32,
+            )
+            results = cupy.empty(
+                (time_count, last - first, y_count, columns.stop - columns.start),
+                dtype=cupy.float32,
+            )
+            for offset, beat in enumerate(range(first, last)):
+                start = int(boundaries[beat]) - frame_start
+                stop = int(boundaries[beat + 1]) + 1 - frame_start
+                results[:, offset] = interpft_axis0(
+                    source[start:stop], time_count + 1, array_module=cupy,
+                )[:-1]
+            downloaded = cupy.asnumpy(results)
+            if assembled is None:
+                output[columns, :, :, first:last, branch_index, radius_index] = (
+                    downloaded.transpose(3, 2, 0, 1)
+                )
+            else:
+                assembled[:last - first, columns] = downloaded.transpose(1, 3, 2, 0)
+            del source, results, downloaded
+        if assembled is not None:
+            for offset, beat in enumerate(range(first, last)):
+                output[:, :, :, beat, branch_index, radius_index] = assembled[offset]
 
 
 def _segment_map_worker_count(segment_count: int) -> int:

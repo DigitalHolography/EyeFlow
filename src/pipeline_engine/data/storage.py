@@ -18,6 +18,24 @@ from scratch_location import temporary_directory
 from pipeline_engine.data.metrics import ExecutionMetrics
 
 
+_H5_RAW_CHUNK_CACHE_BYTES = 2**20
+
+
+def segment_map_scratch_options(
+    shape: tuple[int, ...], *, frame_axis: int,
+) -> dict[str, object]:
+    """Store continuous (segment indexes, frame, y, x[, component]) maps."""
+    options: dict[str, object] = {"compression": "lzf", "shuffle": True}
+    if all(shape):
+        height, width, *components = shape[frame_axis + 1:]
+        spatial_tile = (height, min(width, 32), *components)
+        frame_bytes = prod(spatial_tile) * np.dtype(np.float32).itemsize
+        frames = min(shape[frame_axis], 16, max(1, _H5_RAW_CHUNK_CACHE_BYTES // frame_bytes))
+        # Keep segments independent and limit over-read for x-sliced interpolation.
+        options["chunks"] = (1,) * frame_axis + (frames,) + spatial_tile
+    return options
+
+
 @dataclass(frozen=True)
 class ArrayReference:
     path: str
@@ -129,7 +147,7 @@ class _H5ArrayBuilder(H5Array):
         self._dirty = False
         self._file = None
         try:
-            self._file = h5py.File(reference.path, "w", rdcc_nbytes=2**20)
+            self._file = h5py.File(reference.path, "w", rdcc_nbytes=_H5_RAW_CHUNK_CACHE_BYTES)
             self._file.create_dataset("data", shape=shape, dtype=dtype, **options)
         except BaseException:
             self.close(success=False)
@@ -173,10 +191,12 @@ class _H5ArrayBuilder(H5Array):
 
     def close(self, *, success):
         if self._file is not None:
+            started = perf_counter()
             try:
                 self._file.close()
             finally:
                 self._file = None
+                self._storage.metrics.add("h5_array_finalize_seconds", perf_counter() - started)
         self._finished = success
         path = Path(self._reference.path)
         if success:
