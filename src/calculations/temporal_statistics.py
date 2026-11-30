@@ -102,7 +102,9 @@ def temporal_image_statistics(video, *, display: DisplayScale = "raw") -> dict[s
             new_count = count + block_count
             fraction = block_count / xp.maximum(new_count, 1)
             delta = block_mean - mean
-            squared_deviations += xp.einsum("t...,t...->...", centered, centered)
+            # CuPy's einsum uses cuBLAS, which the installer omits.
+            xp.square(centered, out=centered)
+            squared_deviations += centered.sum(axis=0)
             # Merge second moments without a difference of squared raw moments.
             squared_deviations += delta * delta * count * fraction
             mean += delta * fraction
