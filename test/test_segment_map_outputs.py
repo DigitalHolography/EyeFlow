@@ -154,8 +154,9 @@ class SegmentMapOutputTests(unittest.TestCase):
             patch.object(segment_maps, "_GPU_INTERPOLATION_SCRATCH_BYTES", 3000),
             patch.object(segment_maps, "_HOST_INTERPOLATION_OUTPUT_BYTES", 768),
         ):
-            segment_maps._interpolate_segment_gpu(
+            bounds = segment_maps._interpolate_segment_gpu(
                 maps, boundaries, 8, backing, 0, 0, np, source_index=(0, 0),
+                collect_video_range=True,
             )
 
         assert backing.writes == [
@@ -163,6 +164,9 @@ class SegmentMapOutputTests(unittest.TestCase):
             for beat in range(3)
         ]
         np.testing.assert_array_equal(backing.values, expected)
+        frames = expected[:, :, :, 0, 0, 0].reshape(-1, 8)
+        median_image = np.nanmedian(frames[np.isfinite(frames).any(axis=1)], axis=1)
+        np.testing.assert_array_equal(bounds, (np.nanmin(median_image), np.nanmax(median_image)))
 
     def test_h5_outputs_have_requested_paths_shapes_and_types(self) -> None:
         artery = _segments(radius_count=2, branch_count=1)

@@ -71,7 +71,8 @@ def velocity_analysis_graph(*, options=(), selection=None, segments_required=Non
         stages.append(StageSpec("segment_signals", _segment_signals, requires=("analysis",),
                                 products=(ProductSpec("segment_signals", pack=packed),)))
     if "segment_velocity_maps" in options:
-        stages.append(StageSpec("maps", _maps, requires=("analysis",), products=(ProductSpec("maps", pack=packed),)))
+        stages.append(StageSpec("maps", _maps, requires=("analysis",),
+                                products=(ProductSpec("maps", pack=packed), ProductSpec("map_video_ranges"))))
     stages.append(StageSpec("waveform_inputs", _per_beat_outputs, requires=("analysis",),
                            products=(ProductSpec("waveform_inputs", pack=_pack_per_beat),)))
     if {"velocity_profiles", "velocity_profile_analysis", "velocity_profile_fft"} & options:
@@ -92,7 +93,8 @@ def velocity_analysis_graph(*, options=(), selection=None, segments_required=Non
             artifact=True, inputs=(InputUse("hd.moment0ff", InputAccess.SEQUENTIAL, optional=True),),
         ))
     if "segment_velocity_maps" in options:
-        stages.append(StageSpec("map_videos", _map_videos, requires=("analysis", "maps"), artifact=True))
+        stages.append(StageSpec("map_videos", _map_videos,
+                                requires=("analysis", "maps", "map_video_ranges"), artifact=True))
     return StageGraph(tuple(stages))
 
 
@@ -163,12 +165,15 @@ def _pack_per_beat(values, ctx):
 def _maps(ctx):
     from input_output.writers.h5_storage import velocity_map_h5_options
     analysis = ctx.dag.require("analysis")
+    video_ranges = {} if ctx.output.available else None
     with ctx.output.h5.build_arrays() as allocate:
         artery, vein = prepare_segment_velocity_maps_per_beat(analysis.artery_segments,
             analysis.vein_segments, analysis.cycle_boundary_indexes, index_base=0,
-            array_allocator=lambda shape: allocate(shape, h5_options=velocity_map_h5_options(shape)))
+            array_allocator=lambda shape: allocate(shape, h5_options=velocity_map_h5_options(shape)),
+            video_ranges=video_ranges)
     ctx.dag.handoff("maps", pack_segment_map_outputs(analysis.artery_segments,
         analysis.vein_segments, artery, vein, velocity=analysis.velocity))
+    ctx.dag.handoff("map_video_ranges", video_ranges)
 
 
 def _profiles(ctx):
@@ -214,7 +219,8 @@ def _map_videos(ctx):
     analysis = ctx.dag.require("analysis")
     with _optional_artifact_export("segment velocity-map AVI"):
         export_segment_velocity_map_avis(ctx.output, analysis.artery_segments,
-            analysis.vein_segments, ctx.dag.require("maps"))
+            analysis.vein_segments, ctx.dag.require("maps"),
+            video_ranges=ctx.dag.require("map_video_ranges"))
 
 
 def _signal_figures(ctx):

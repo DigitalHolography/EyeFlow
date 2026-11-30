@@ -16,6 +16,8 @@ from calculations.math import interpft_axis0, next_power_of_two
 from runtime_limits import cap_parallel_jobs
 from utils.logger import Logger
 
+from .display_range import SEGMENT_VIDEO_BEAT_INDEX, temporal_median_display_range
+
 _MAX_PARALLEL_SEGMENT_INTERPOLATIONS = 8
 _GPU_INTERPOLATION_SCRATCH_BYTES = 64 * 1024**2
 _HOST_INTERPOLATION_OUTPUT_BYTES = 128 * 1024**2
@@ -31,23 +33,26 @@ def prepare_segment_velocity_maps_per_beat(
     *,
     index_base: int = 0,
     array_allocator=None,
+    video_ranges: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Interpolate each vessel's maps once for reuse by output products."""
+    """Interpolate maps and optionally collect per-vessel AVI display ranges."""
 
-    return (
-        _prepare_vessel_velocity_maps_per_beat(
-            artery_segments,
-            cycle_boundary_indexes,
-            index_base=index_base,
-            array_allocator=array_allocator,
-        ),
-        _prepare_vessel_velocity_maps_per_beat(
-            vein_segments,
-            cycle_boundary_indexes,
-            index_base=index_base,
-            array_allocator=array_allocator,
-        ),
-    )
+    outputs = []
+    for vessel, segments in (("artery", artery_segments), ("vein", vein_segments)):
+        ranges = None
+        if video_ranges is not None and segments is not None:
+            ranges = np.empty((*segments.profile.segment_shape, 2), dtype=np.float32)
+            video_ranges[vessel] = ranges
+        outputs.append(
+            _prepare_vessel_velocity_maps_per_beat(
+                segments,
+                cycle_boundary_indexes,
+                index_base=index_base,
+                array_allocator=array_allocator,
+                video_ranges=ranges,
+            )
+        )
+    return outputs[0], outputs[1]
 
 
 def _prepare_vessel_velocity_maps_per_beat(
@@ -56,6 +61,7 @@ def _prepare_vessel_velocity_maps_per_beat(
     *,
     index_base: int,
     array_allocator=None,
+    video_ranges: np.ndarray | None = None,
 ) -> np.ndarray | None:
     if segments is None:
         return None
@@ -76,6 +82,7 @@ def _prepare_vessel_velocity_maps_per_beat(
         cycle_boundary_indexes,
         index_base=index_base,
         array_allocator=array_allocator,
+        video_ranges=video_ranges,
         **compact_arguments,
     )
 
@@ -89,12 +96,17 @@ def interpolate_velocity_maps_per_beat(
     radius_count: int | None = None,
     branch_count: int | None = None,
     array_allocator=None,
+    video_ranges: np.ndarray | None = None,
 ) -> np.ndarray:
     """Interpolate dense or compact maps to the serialized output layout.
 
     Compact input has shape ``(segment, frame, y, x)`` and is paired with a
     ``(segment, 2)`` radius/branch index table. Dense legacy input with shape
     ``(radius, branch, frame, y, x)`` remains supported.
+
+    If given, ``video_ranges[radius, branch]`` receives the first beat's
+    temporal-median extrema. Missing tiles use (+inf, -inf). Failed range
+    measurements use NaNs so the renderer can recover them from the maps.
     """
     maps = velocity_maps if hasattr(velocity_maps, "shape") else np.asarray(velocity_maps, dtype=np.float32)
     if maps.ndim == 5:
@@ -146,6 +158,11 @@ def interpolate_velocity_maps_per_beat(
             "compact (segment, frame, y, x) shape."
         )
 
+    if video_ranges is not None:
+        if video_ranges.shape != (resolved_radius_count, resolved_branch_count, 2):
+            raise ValueError("Video range table must match the radius/branch grid.")
+        video_ranges[...] = (np.inf, -np.inf)
+
     boundaries = normalize_cycle_boundaries(
         cycle_boundary_indexes,
         frame_count,
@@ -177,21 +194,29 @@ def interpolate_velocity_maps_per_beat(
         start = int(boundaries[beat_index])
         stop = int(boundaries[beat_index + 1]) + 1
         values = maps[(*index, slice(start, stop))]
-        interpolated = interpft_axis0(values, time_count + 1)[:-1]
-        return job, interpolated.transpose(2, 1, 0)
+        interpolated = interpft_axis0(values, time_count + 1)[:-1].transpose(2, 1, 0)
+        bounds = None
+        if video_ranges is not None and beat_index == SEGMENT_VIDEO_BEAT_INDEX:
+            bounds = _measure_video_range(interpolated, axis=2)
+        return job, interpolated, bounds
 
     def write_beat(result):
-        (radius, branch, _index, beat), values = result
+        (radius, branch, _index, beat), values, bounds = result
+        if video_ranges is not None and beat == SEGMENT_VIDEO_BEAT_INDEX:
+            video_ranges[radius, branch] = bounds if bounds is not None else np.nan
         output[:, :, :, beat, branch, radius] = values
 
     if backend is not None:
         last_progress = perf_counter()
         for completed, (radius_index, branch_index, index) in enumerate(indexed_rows, 1):
             try:
-                _interpolate_segment_gpu(
+                bounds = _interpolate_segment_gpu(
                     maps, boundaries, time_count, output, radius_index,
                     branch_index, backend.cupy, source_index=index,
+                    collect_video_range=video_ranges is not None,
                 )
+                if video_ranges is not None:
+                    video_ranges[radius_index, branch_index] = bounds if bounds is not None else np.nan
             except Exception as exc:  # optional CUDA kernels may fail
                 Logger.log_debug(
                     "CuPy segment-map interpolation failed; using CPU fallback: "
@@ -234,8 +259,9 @@ def interpolate_velocity_maps_per_beat(
 
 
 def _interpolate_segment_gpu(
-    maps, boundaries, time_count, output, radius_index, branch_index, cupy, *, source_index=(),
-) -> None:
+    maps, boundaries, time_count, output, radius_index, branch_index, cupy, *,
+    source_index=(), collect_video_range=False,
+) -> np.ndarray | None:
     """Fourier-resample bounded pixel batches, including shared beat endpoints."""
 
     write_beat = getattr(output, "write_aligned_block", output.__setitem__)
@@ -243,11 +269,14 @@ def _interpolate_segment_gpu(
     lengths = np.diff(boundaries) + 1
     if np.all(lengths == time_count + 1):
         # Avoid device transfers when every beat requires only a copy.
+        bounds = None
         for beat_index, start in enumerate(boundaries[:-1]):
-            values = maps[(*source_index, slice(int(start), int(start) + time_count))]
+            values = maps[(*source_index, slice(int(start), int(start) + time_count))].transpose(2, 1, 0)
+            if collect_video_range and beat_index == SEGMENT_VIDEO_BEAT_INDEX:
+                bounds = _measure_video_range(np.asarray(values, dtype=np.float32), axis=2)
             write_beat((slice(None), slice(None), slice(None), beat_index, branch_index, radius_index),
-                       values.transpose(2, 1, 0))
-        return
+                       values)
+        return bounds
 
     beat_count = lengths.size
     # Upload each spatial batch once, retaining all of its resampled beats until
@@ -270,6 +299,7 @@ def _interpolate_segment_gpu(
         if buffer_beats and not isinstance(output, np.ndarray) else None
     )
     beats_per_group = buffer_beats if assembled is not None else beat_count
+    tile_ranges = [] if collect_video_range else None
     for first in range(0, beat_count, beats_per_group):
         last = min(beat_count, first + beats_per_group)
         frame_start = int(boundaries[first])
@@ -290,6 +320,16 @@ def _interpolate_segment_gpu(
                 results[:, offset] = interpft_axis0(
                     source[start:stop], time_count + 1, array_module=cupy,
                 )[:-1]
+            del source
+            if tile_ranges is not None and first <= SEGMENT_VIDEO_BEAT_INDEX < last:
+                bounds = _measure_video_range(
+                    results[:, SEGMENT_VIDEO_BEAT_INDEX - first].transpose(2, 1, 0),
+                    axis=2, array_module=cupy,
+                )
+                if bounds is None:
+                    tile_ranges = None
+                else:
+                    tile_ranges.append(bounds)
             downloaded = cupy.asnumpy(results)
             if assembled is None:
                 output[columns, :, :, first:last, branch_index, radius_index] = (
@@ -297,11 +337,26 @@ def _interpolate_segment_gpu(
                 )
             else:
                 assembled[:last - first, columns] = downloaded.transpose(1, 3, 2, 0)
-            del source, results, downloaded
+            del results, downloaded
         if assembled is not None:
             for offset, beat in enumerate(range(first, last)):
                 write_beat((slice(None), slice(None), slice(None), beat, branch_index, radius_index),
                            assembled[offset])
+    if tile_ranges:
+        try:
+            ranges = cupy.asnumpy(cupy.stack(tile_ranges))
+            return np.asarray((np.min(ranges[:, 0]), np.max(ranges[:, 1])), dtype=np.float32)
+        except Exception as exc:  # AVI statistics must not change the scientific output.
+            Logger.log_debug(f"Could not collect CUDA velocity display ranges: {exc}")
+    return None
+
+
+def _measure_video_range(values, *, axis: int, array_module=np):
+    try:
+        return temporal_median_display_range(values, axis=axis, array_module=array_module)
+    except Exception as exc:  # Allow the AVI exporter to recover with an on-demand scan.
+        Logger.log_debug(f"Could not measure the velocity display range: {exc}")
+        return None
 
 
 def _segment_map_worker_count(segment_count: int) -> int:

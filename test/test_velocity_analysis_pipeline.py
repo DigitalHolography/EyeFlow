@@ -221,6 +221,26 @@ def test_only_gradient_edge_flow_requires_transverse_velocity_profiles(
     assert analyze.call_args.kwargs["compute_longitudinal_profiles"] is False
 
 
+@pytest.mark.parametrize("video_available", [False, True])
+def test_maps_stage_collects_ranges_only_when_video_is_available(video_available):
+    analysis = SimpleNamespace(
+        artery_segments=None, vein_segments=None, cycle_boundary_indexes=(0, 5, 10),
+        velocity=None,
+    )
+    dag = Mock()
+    dag.require.return_value = analysis
+    ctx = SimpleNamespace(dag=dag, output=_unpublished_output())
+    ctx.output.available = video_available
+    with patch.object(
+        analysis_builder, "prepare_segment_velocity_maps_per_beat", return_value=(None, None),
+    ) as prepare:
+        analysis_builder._maps(ctx)
+
+    ranges = prepare.call_args.kwargs["video_ranges"]
+    assert ranges == {} if video_available else ranges is None
+    dag.handoff.assert_any_call("map_video_ranges", ranges)
+
+
 class VelocityAnalysisPipelineTests(unittest.TestCase):
     def test_profile_options_are_disabled_by_default(self) -> None:
         load_pipeline_catalog()
