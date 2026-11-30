@@ -19,6 +19,7 @@ from calculations.math import interpft_real  # noqa: E402
 from calculations.vessel_segments.measurement import CompactSegmentMaps  # noqa: E402
 from input_output.schema import EyeFlowOutputPaths  # noqa: E402
 from input_output.writers.h5 import write_value_dataset  # noqa: E402
+from pipelines.velocity_analysis.analysis import segment_maps  # noqa: E402
 from pipelines.velocity_analysis.analysis.segment_maps import (  # noqa: E402
     _segment_map_worker_count,
     interpolate_velocity_maps_per_beat,
@@ -128,6 +129,44 @@ class SegmentMapOutputTests(unittest.TestCase):
             self.assertEqual(4, _segment_map_worker_count(20))
 
         capped.assert_called_with(8)
+
+    def test_buffered_gpu_columns_write_each_beat_once(self) -> None:
+        maps = np.arange(21 * 2 * 6, dtype=np.float32).reshape(1, 1, 21, 2, 6)
+        maps[0, 0, 4:8, 0, 2] = np.nan
+        boundaries = np.array([2, 7, 12, 18])
+        expected = interpolate_velocity_maps_per_beat(maps, boundaries)
+
+        class Backing:
+            def __init__(self):
+                self.values = np.empty_like(expected)
+                self.writes = []
+
+            def __setitem__(self, key, value):
+                raise AssertionError("Expected a complete block write")
+
+            def write_aligned_block(self, key, value):
+                self.writes.append(key)
+                self.values[key] = value
+
+        backing = Backing()
+        with (
+            patch.object(np, "asnumpy", np.asarray, create=True),
+            patch.object(segment_maps, "_GPU_INTERPOLATION_SCRATCH_BYTES", 3000),
+            patch.object(segment_maps, "_HOST_INTERPOLATION_OUTPUT_BYTES", 768),
+        ):
+            bounds = segment_maps._interpolate_segment_gpu(
+                maps, boundaries, 8, backing, 0, 0, np, source_index=(0, 0),
+                collect_video_range=True,
+            )
+
+        assert backing.writes == [
+            (slice(None), slice(None), slice(None), beat, 0, 0)
+            for beat in range(3)
+        ]
+        np.testing.assert_array_equal(backing.values, expected)
+        frames = expected[:, :, :, 0, 0, 0].reshape(-1, 8)
+        median_image = np.nanmedian(frames[np.isfinite(frames).any(axis=1)], axis=1)
+        np.testing.assert_array_equal(bounds, (np.nanmin(median_image), np.nanmax(median_image)))
 
     def test_h5_outputs_have_requested_paths_shapes_and_types(self) -> None:
         artery = _segments(radius_count=2, branch_count=1)

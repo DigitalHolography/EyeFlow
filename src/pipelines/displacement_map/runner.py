@@ -392,6 +392,7 @@ def finalize(config, names, ctx):
 
 
 def analyze(retain_segment_maps, ctx):
+    from pipeline_engine.data.storage import segment_map_scratch_options
     from pipelines.topology_core.runner import prepared_topologies
     from .segments import DEFAULT_WORKING_MEMORY_MB, analyze_displacement_vessels
     from .timing import select_displacement_timing
@@ -409,7 +410,11 @@ def analyze(retain_segment_maps, ctx):
             analysis = analyze_displacement_vessels(registration["fields"], prepared_topologies(ctx),
                 retain_maps=retain_segment_maps, working_memory_mb=memory,
                 array_allocator=scratch.empty_float32 if scratch is not None else None,
-                map_allocator=allocate if retain_segment_maps else None)
+                map_allocator=(
+                    lambda shape: allocate(
+                        shape, h5_options=segment_map_scratch_options(shape, frame_axis=2),
+                    )
+                ) if retain_segment_maps else None)
     ctx.dag.handoff("analysis", {"analysis": analysis, "boundaries": timing.boundaries, "timing_attrs": timing.attrs,
                                "registration_method": registration["registration_method"]})
 
