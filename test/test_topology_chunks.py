@@ -117,6 +117,31 @@ def test_device_chunk_planning_preserves_single_worker_ranges():
     assert [item.frame_slice.start for item in chunks] == list(range(0, 31, ceiling))
 
 
+def test_segment_sampling_timing_excludes_time_between_chunk_requests():
+    prepared = _prepared()
+    signal = np.ones((4, 9, 9), dtype=np.float32)
+    elapsed = 0.0
+
+    def rotate(values, *_args, **_kwargs):
+        nonlocal elapsed
+        elapsed += 2.0
+        return values
+
+    with (
+        patch.object(streaming, "perf_counter", side_effect=lambda: elapsed),
+        patch.object(streaming, "_bounded_chunk_plan", return_value=(1, 2)),
+        patch.object(streaming, "resample_rotate_segment", side_effect=rotate),
+        patch.object(streaming.Logger, "log_perf") as log,
+    ):
+        for _ in prepare_segment_chunks(signal, prepared):
+            elapsed += 20.0
+
+    message = log.call_args.args[0]
+    assert "consumer_wait=4.000s" in message
+    assert "generator_suspended=40.000s" in message
+    assert "worker_transform_with_sync=4.000s" in message
+
+
 @pytest.mark.parametrize("mode", ["fused", "sequential", "staged"])
 def test_balancing_preserves_masked_and_unmasked_frames_and_periodic_halo(mode):
     signal = np.random.default_rng(72).uniform(.5, 4., size=(17, 9, 9)).astype(np.float32)

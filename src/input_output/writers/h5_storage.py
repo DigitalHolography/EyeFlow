@@ -1,5 +1,8 @@
 """HDF5 payload conversion, compression, and dataset storage policy."""
 
+from functools import partial
+import zlib
+
 import h5py
 import numpy as np
 
@@ -50,6 +53,59 @@ def velocity_map_h5_options(shape: tuple[int, ...]) -> dict[str, object]:
             else (x_chunk, y_chunk, time_chunk, 1, 1, 1, shape[-1])
         )
     return options
+
+
+def _write_parallel_gzip_block(dataset, key, values, executor, workers: int) -> bool:
+    """Encode a full leading block with singleton trailing chunk axes.
+
+    Return False for selections that need the regular HDF5 writer, including
+    partial chunks. Only the caller's thread accesses the dataset.
+    """
+    chunks = dataset.chunks
+    rank = values.ndim
+    if (
+        not chunks or not 0 < rank < dataset.ndim
+        or values.dtype != np.dtype(np.float32)
+        or not isinstance(key, tuple) or len(key) != dataset.ndim
+        or any(not isinstance(index, slice) or index != slice(None) for index in key[:rank])
+        or values.shape != dataset.shape[:rank]
+        or chunks[:rank - 1] != values.shape[:-1]
+        or any(
+            chunk != 1 or isinstance(index, bool)
+            or not isinstance(index, (int, np.integer)) or not 0 <= index < size
+            for index, chunk, size in zip(key[rank:], chunks[rank:], dataset.shape[rank:])
+        )
+    ):
+        return False
+    depth = chunks[rank - 1]
+    if (
+        values.shape[-1] % depth
+        or values.shape[-1] // depth < workers
+        or values[..., :depth].nbytes > 2**20
+    ):
+        return False
+
+    filters = dataset.id.get_create_plist()
+    if tuple(filters.get_filter(i)[0] for i in range(filters.get_nfilters())) != (
+        h5py.h5z.FILTER_SHUFFLE, h5py.h5z.FILTER_DEFLATE,
+    ):
+        return False
+
+    encode = partial(_encode_shuffled_gzip, level=dataset.compression_opts)
+    origin = (0,) * (rank - 1)
+    batch_span = depth * 2 * workers
+    for first in range(0, values.shape[-1], batch_span):
+        starts = range(first, min(first + batch_span, values.shape[-1]), depth)
+        payloads = executor.map(encode, (values[..., start:start + depth] for start in starts))
+        for start, payload in zip(starts, payloads):
+            dataset.id.write_direct_chunk((*origin, start, *key[rank:]), payload)
+    return True
+
+
+def _encode_shuffled_gzip(values, *, level: int) -> bytes:
+    # HDF5 shuffle groups bytes by their position within an element.
+    elements = np.ascontiguousarray(values).view(np.uint8).reshape(-1, values.itemsize)
+    return zlib.compress(np.ascontiguousarray(elements.T), level)
 
 
 def segment_mask_h5_options(shape: tuple[int, ...]) -> dict[str, object]:

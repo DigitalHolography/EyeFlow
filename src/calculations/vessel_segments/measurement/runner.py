@@ -132,13 +132,12 @@ def analyze_segment_profiles(
         )
         Logger.log(f"Streaming {name} segments into profile measurement.")
         measurement_started = perf_counter()
-        if backend is not None:
-            backend.cupy.cuda.get_current_stream().synchronize()
         results[name] = _measure_segment_profiles_from_prepared(
             signal_map,
             topology,
             segments,
             settings,
+            vessel_name=name,
             retain_segment_maps=retain_segment_maps,
             compute_transverse_profiles=compute_transverse_profiles,
             compute_longitudinal_profiles=compute_longitudinal_profiles,
@@ -149,8 +148,6 @@ def analyze_segment_profiles(
             ),
             map_allocator=map_allocator,
         )
-        if backend is not None:
-            backend.cupy.cuda.get_current_stream().synchronize()
         Logger.log_perf(
             f"stage={name}_segment_profile_measurement "
             f"duration={perf_counter() - measurement_started:.3f}s"
@@ -164,6 +161,7 @@ def _measure_segment_profiles_from_prepared(
     prepared_segments,
     settings: SegmentMeasurementSettings,
     *,
+    vessel_name: str,
     retain_segment_maps: bool,
     compute_transverse_profiles: bool,
     compute_longitudinal_profiles: bool,
@@ -183,6 +181,7 @@ def _measure_segment_profiles_from_prepared(
         map_allocator=map_allocator,
     )
 
+    observer_seconds = accumulation_seconds = 0.0
     for segment in prepared_segments:
         index = (segment.ring_index, segment.branch_index)
         rotated = segment.rotated
@@ -195,6 +194,7 @@ def _measure_segment_profiles_from_prepared(
                 horizontal_only=True,
             )
         if segment_observer is not None:
+            started = perf_counter()
             segment_observer(
                 index[0],
                 index[1],
@@ -202,16 +202,26 @@ def _measure_segment_profiles_from_prepared(
                 rotated,
                 profile_mask,
             )
+            observer_seconds += perf_counter() - started
+        started = perf_counter()
         accumulator.add_chunk(segment, profile_mask)
+        accumulation_seconds += perf_counter() - started
 
     sample_spacing_mm = _interpolated_pixel_size_mm(
         settings.pixel_size_mm,
         geometry.window_side_pixels,
         interpolated_side,
     )
-    return accumulator.finish(
+    started = perf_counter()
+    result = accumulator.finish(
         sample_spacing_mm=sample_spacing_mm,
     )
+    Logger.log_perf(
+        f"stage={vessel_name}_segment_profile_consumer "
+        f"observer={observer_seconds:.3f}s accumulation_with_transfers_and_storage={accumulation_seconds:.3f}s "
+        f"finalize={perf_counter() - started:.3f}s"
+    )
+    return result
 
 
 def _validate_signal_map(signal_map, vessel_mask: np.ndarray) -> None:

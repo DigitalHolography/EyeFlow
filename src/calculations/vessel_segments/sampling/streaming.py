@@ -113,10 +113,10 @@ def prepare_segment_chunks(
         f"transform_mode={transform_mode}, budget={working_memory_mb:.1f} MiB."
     )
 
-    def prepare_job(job) -> SampledSegmentChunk:
-        backend = optional_cupy_backend() if keep_on_device else None
+    def prepare_job(job):
         ring, branch, output_start, output_stop = job
         halo = temporal_halo if transform_mode == "staged" else 0
+        slice_started = perf_counter()
         if halo and output_stop - output_start + 2 * halo < frame_count:
             context_start = output_start - halo
             context_stop = output_stop + halo
@@ -129,6 +129,7 @@ def prepare_segment_chunks(
             context_start = output_start
             context_stop = output_stop
             source = _frame_slice(data_map, context_start, context_stop)
+        extract_started = perf_counter()
         extracted = extract_segment(
             source,
             topology,
@@ -136,6 +137,8 @@ def prepare_segment_chunks(
             branch,
             spatial_axes=spatial_axes,
         )
+        transform_started = perf_counter()
+        backend = optional_cupy_backend() if keep_on_device else None
         angle = float(prepared_topology.rotation_degrees[ring, branch])
         side = prepared_topology.interpolated_masks.shape[-1]
         interpolated_for_mask = None
@@ -202,22 +205,29 @@ def prepare_segment_chunks(
                 side,
                 return_device=keep_on_device,
             )
-        backend = optional_cupy_backend() if keep_on_device else None
+        sync_started = perf_counter()
         if backend is not None:
             backend.cupy.cuda.get_current_stream().synchronize()
-        return SampledSegmentChunk(
+        finished = perf_counter()
+        chunk = SampledSegmentChunk(
             ring,
             branch,
             slice(output_start, output_stop),
             rotated,
             rotated_masked,
         )
+        return chunk, (
+            extract_started - slice_started,
+            transform_started - extract_started,
+            finished - transform_started,
+            finished - sync_started if backend is not None else 0.0,
+        )
 
-    started = perf_counter()
-    if workers == 1:
-        for job in jobs:
-            yield prepare_job(job)
-    else:
+    def ordered_jobs():
+        if workers == 1:
+            for job in jobs:
+                yield prepare_job(job)
+            return
         with ThreadPoolExecutor(
             max_workers=workers,
             thread_name_prefix="topology-chunk",
@@ -233,9 +243,36 @@ def prepare_segment_chunks(
                     pending.append(executor.submit(prepare_job, next(job_iter)))
                 except StopIteration:
                     pass
+
+    source_seconds = extraction_seconds = transform_seconds = sync_seconds = 0.0
+    wait_seconds = suspended_seconds = 0.0
+    ready = ordered_jobs()
+    wait_started = perf_counter()
+    try:
+        for chunk, timings in ready:
+            wait_seconds += perf_counter() - wait_started
+            sliced, extracted, transformed, synchronized = timings
+            source_seconds += sliced
+            extraction_seconds += extracted
+            transform_seconds += transformed
+            sync_seconds += synchronized
+            yielded_at = perf_counter()
+            yield chunk
+            wait_started = perf_counter()
+            suspended_seconds += wait_started - yielded_at
+        wait_seconds += perf_counter() - wait_started
+    finally:
+        ready.close()
+
     Logger.log(
         "Completed bounded topology segment preparation in "
-        f"{perf_counter() - started:.2f}s."
+        f"{wait_seconds:.2f}s of consumer wait."
+    )
+    Logger.log_perf(
+        f"stage=segment_sampling mode={transform_mode} "
+        f"consumer_wait={wait_seconds:.3f}s generator_suspended={suspended_seconds:.3f}s "
+        f"worker_source_slice={source_seconds:.3f}s worker_native_extraction={extraction_seconds:.3f}s "
+        f"worker_transform_with_sync={transform_seconds:.3f}s worker_final_sync={sync_seconds:.3f}s"
     )
 
 

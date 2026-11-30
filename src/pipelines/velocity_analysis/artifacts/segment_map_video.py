@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from runtime_limits import cap_parallel_jobs
 from dataclasses import dataclass
 import math
 from pathlib import Path
 from time import perf_counter, process_time
-import warnings
 
 import numpy as np
 
@@ -20,6 +20,7 @@ from pipelines.velocity.semantics import (
 )
 from utils.logger import Logger
 
+from ..analysis.display_range import SEGMENT_VIDEO_BEAT_INDEX, temporal_median_display_range
 from ..outputs.paths import resolve_output_paths
 
 
@@ -27,7 +28,6 @@ SEGMENT_VELOCITY_MAP_AVI_FOLDER = "segment_velocity_map"
 SEGMENT_VELOCITY_MAP_FPS = 60.0
 SEGMENT_VELOCITY_MAP_COLORMAP = "turbo"
 SEGMENT_VELOCITY_MAP_MAX_SIDE = 1024
-SEGMENT_VELOCITY_MAP_EXPORTED_BEATS = 1
 SEGMENT_VELOCITY_MAP_FRAME_CHUNK_SIZE = 4
 
 
@@ -98,6 +98,7 @@ def export_segment_velocity_map_avis(
     output_paths: EyeFlowOutputPaths | str | None = None,
     *,
     fps: float = SEGMENT_VELOCITY_MAP_FPS,
+    video_ranges: Mapping[str, np.ndarray] | None = None,
 ) -> list[str]:
     """Export artery and vein per-beat segment mosaics with one color scale."""
     if not getattr(output, "available", True):
@@ -122,6 +123,7 @@ def export_segment_velocity_map_avis(
             vessel,
             segments,
             packed_segment_maps.get(path),
+            None if video_ranges is None else video_ranges.get(vessel),
         )
         sources.append(source)
         if source is not None:
@@ -132,7 +134,7 @@ def export_segment_velocity_map_avis(
                 f"candidates={stats.candidate_count}, tiles={len(source.tiles)}, "
                 f"candidate discovery={stats.candidate_discovery_seconds:.3f}s, "
                 f"median-image range scan={stats.range_scan_seconds:.3f}s "
-                f"({stats.range_values_inspected:,} values per reduction)."
+                f"({stats.range_values_inspected:,} values scanned)."
             )
     available_sources = tuple(source for source in sources if source is not None)
     if not available_sources:
@@ -232,6 +234,7 @@ def _prepare_mosaic_source(
     vessel: str,
     segments,
     packed_value,
+    display_ranges: np.ndarray | None = None,
 ) -> tuple[_MosaicSource | None, _MosaicPreparationStats]:
     if packed_value is None:
         return None, _MosaicPreparationStats()
@@ -250,37 +253,39 @@ def _prepare_mosaic_source(
     semantics = resolve_velocity_semantics(
         unit=velocity_unit_from_payload(packed_value)
     )
-    exported_beat_indexes = tuple(
-        range(min(int(maps.shape[3]), SEGMENT_VELOCITY_MAP_EXPORTED_BEATS))
-    )
+    exported_beat_indexes = (SEGMENT_VIDEO_BEAT_INDEX,) if maps.shape[3] > SEGMENT_VIDEO_BEAT_INDEX else ()
+    if display_ranges is not None and display_ranges.shape != (maps.shape[5], maps.shape[4], 2):
+        raise ValueError("Video range table must match the radius/branch grid.")
 
     discovery_started = perf_counter()
     candidate_indexes = _candidate_segment_indexes(segments, maps)
     candidate_discovery_seconds = perf_counter() - discovery_started
 
-    range_started = perf_counter()
     valid_indexes: list[tuple[int, int, int]] = []
     minimum = np.inf
     maximum = -np.inf
+    scan_count = 0
+    range_scan_seconds = 0.0
     for branch_index, radius_index in candidate_indexes:
         branch_id = (
             int(branch_ids[branch_index])
             if branch_index < branch_ids.size
             else branch_index + 1
         )
-        tile_minimum, tile_maximum = _tile_median_image_range(
-            maps,
-            exported_beat_indexes,
-            branch_index,
-            radius_index,
-        )
+        if display_ranges is not None:
+            tile_minimum, tile_maximum = map(float, display_ranges[radius_index, branch_index])
+        if display_ranges is None or np.isnan(tile_minimum) or np.isnan(tile_maximum):
+            range_started = perf_counter()
+            tile_minimum, tile_maximum = _tile_median_image_range(
+                maps, exported_beat_indexes, branch_index, radius_index,
+            )
+            range_scan_seconds += perf_counter() - range_started
+            scan_count += 1
         if not np.isfinite(tile_minimum) or not np.isfinite(tile_maximum):
             continue
         valid_indexes.append((branch_index, radius_index, branch_id))
         minimum = min(minimum, tile_minimum)
         maximum = max(maximum, tile_maximum)
-    range_scan_seconds = perf_counter() - range_started
-
     grid_side = max(1, int(math.ceil(math.sqrt(len(valid_indexes)))))
     prefix = "A" if vessel == "artery" else "V"
     tiles = tuple(
@@ -319,7 +324,7 @@ def _prepare_mosaic_source(
         * int(maps.shape[1])
         * int(maps.shape[2])
         * len(exported_beat_indexes)
-        * len(candidate_indexes)
+        * scan_count
     )
     return source, _MosaicPreparationStats(
         candidate_count=len(candidate_indexes),
@@ -368,13 +373,8 @@ def _tile_median_image_range(
         ],
         axis=2,
     )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RuntimeWarning)
-        median_image = np.nanmedian(frames, axis=2)
-    finite = median_image[np.isfinite(median_image)]
-    if finite.size == 0:
-        return float("inf"), float("-inf")
-    return float(np.min(finite)), float(np.max(finite))
+    minimum, maximum = temporal_median_display_range(frames, axis=2)
+    return float(minimum), float(maximum)
 
 
 def _global_velocity_range(
