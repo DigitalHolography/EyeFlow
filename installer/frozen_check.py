@@ -27,6 +27,7 @@ def gpu_check(report, require_gpu=False):
         report["gpu"] = "skipped: no CUDA device"
         return
     import numpy as np
+    from calculations import temporal_statistics
     from calculations.compute_backend import optional_cupy_backend
     from calculations.vessel_segments.sampling import transforms
     from calculations.vessel_segments.profiles.fft import SegmentFftAccumulator
@@ -34,6 +35,20 @@ def gpu_check(report, require_gpu=False):
     backend = optional_cupy_backend()
     if backend is None:
         raise RuntimeError("EyeFlow selected CPU despite an available CUDA device")
+
+    # Include enough RGB samples to exercise the per-frame histogram stretch.
+    video = np.random.default_rng(23).standard_normal((5, 65, 65, 3)).astype(np.float32)
+    video[0] = np.nan
+    for scale in ("global", "per_frame"):
+        actual = temporal_statistics.temporal_image_statistics(video, display=scale)
+        temporal_statistics.optional_cupy_backend = lambda: None
+        try:
+            expected = temporal_statistics.temporal_image_statistics(video, display=scale)
+        finally:
+            temporal_statistics.optional_cupy_backend = optional_cupy_backend
+        for name in expected:
+            np.testing.assert_allclose(actual[name], expected[name], rtol=1e-12, atol=1e-13)
+
     values = np.random.default_rng(91).normal(size=(8, 29, 29)).astype(np.float32)
     values[:, :4, :] = np.nan
 
@@ -71,7 +86,7 @@ def gpu_check(report, require_gpu=False):
     np.testing.assert_allclose(actual.unmasked, expected.unmasked, rtol=1e-6, atol=1e-6, equal_nan=True)
     np.testing.assert_allclose(actual.masked, expected.masked, rtol=1e-6, atol=1e-6, equal_nan=True)
     cupy.cuda.get_current_stream().synchronize()
-    report["gpu"] = "passed: fused/staged transforms, FFT, CPU parity; CPU fallback prohibited"
+    report["gpu"] = "passed: temporal image statistics, fused/staged transforms, FFT; CPU parity"
     report["cupy_version"] = cupy.__version__
 
 
