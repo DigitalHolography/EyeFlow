@@ -123,6 +123,41 @@ def test_continuous_segment_map_scratch_allows_empty_vessels(tmp_path):
         assert backing[()].shape == shape
 
 
+@pytest.mark.parametrize(("time_count", "checksums", "uses_parallel"), [
+    (20, False, True),
+    (19, False, False),
+    (20, True, False),
+])
+def test_aligned_block_writes_standard_lossless_hdf5_chunks(
+    tmp_path, monkeypatch, time_count, checksums, uses_parallel,
+):
+    monkeypatch.setattr("runtime_limits.cap_parallel_jobs", lambda _: 2)
+    shape = (5, 7, time_count, 2, 3)
+    chunks = (5, 7, 4, 1, 1)
+    rng = np.random.default_rng(410)
+    values = rng.uniform(-1, 1, (7, 5, time_count)).astype(np.float32).transpose(1, 0, 2)
+    values[0, 0, :5] = [np.nan, -0.0, np.inf, -np.inf, 0.0]
+    key = (slice(None), slice(None), slice(None), 1, 2)
+    with ProductStorage(directory=tmp_path) as storage:
+        model = OutputModel(storage, tmp_path / "published.h5")
+        with model.build_arrays() as allocate:
+            backing = allocate(shape, h5_options={"chunks": chunks, "fletcher32": checksums})
+            backing.write_aligned_block(key, values)
+        with model.checkpoint():
+            model.create_dataset("maps", data=backing)
+        model.publish()
+
+        assert storage.metrics.snapshot().get("h5_parallel_gzip_writes", 0) == uses_parallel
+        with h5py.File(model.filename) as output:
+            dataset = output["maps"]
+            assert dataset.chunks == chunks
+            assert dataset.compression == "gzip" and dataset.shuffle
+            assert dataset.fletcher32 == checksums
+            assert dataset.id.get_num_chunks() == 5
+            assert dataset[key].tobytes() == values.tobytes()
+            assert np.isnan(dataset[..., 0, 0]).all()
+
+
 def test_replacing_attribute_infers_dtype_again(tmp_path):
     with ProductStorage() as storage:
         model = OutputModel(storage, tmp_path / "output.h5")

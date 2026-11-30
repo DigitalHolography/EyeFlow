@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import weakref
 import mmap
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
@@ -146,6 +147,8 @@ class _H5ArrayBuilder(H5Array):
         self._finished = False
         self._dirty = False
         self._file = None
+        self._gzip_workers = None
+        self._gzip_executor = None
         try:
             self._file = h5py.File(reference.path, "w", rdcc_nbytes=_H5_RAW_CHUNK_CACHE_BYTES)
             self._file.create_dataset("data", shape=shape, dtype=dtype, **options)
@@ -168,6 +171,13 @@ class _H5ArrayBuilder(H5Array):
         return super().__getitem__(key)
 
     def __setitem__(self, key, value):
+        self._write(key, value, parallel_gzip=False)
+
+    def write_aligned_block(self, key, value):
+        """Use parallel encoding when a complete block matches the dataset chunks."""
+        self._write(key, value, parallel_gzip=True)
+
+    def _write(self, key, value, *, parallel_gzip):
         from pipeline_engine.resources import ensure_memory_available
 
         if self._file is None:
@@ -179,10 +189,30 @@ class _H5ArrayBuilder(H5Array):
         if shutil.disk_usage(Path(self._reference.path).parent).free < values.nbytes + 16 * 2**20:
             raise OSError("Insufficient local scratch space for the next scientific output chunk.")
         write_started = perf_counter()
-        self._file["data"][key] = values
+        dataset = self._file["data"]
+        if parallel_gzip and self._write_parallel_gzip(dataset, key, values):
+            self._storage.metrics.add("h5_parallel_gzip_writes", 1)
+        else:
+            dataset[key] = values
         self._storage.metrics.add("h5_array_write_seconds", perf_counter() - write_started)
         self._dirty = True
         self._storage.metrics.add("h5_written_bytes", values.nbytes)
+
+    def _write_parallel_gzip(self, dataset, key, values):
+        from input_output.writers.h5_storage import _write_parallel_gzip_block
+        from runtime_limits import cap_parallel_jobs
+
+        if self._gzip_workers is None:
+            self._gzip_workers = cap_parallel_jobs(4)
+        if self._gzip_workers == 1:
+            return False
+        if self._gzip_executor is None:
+            self._gzip_executor = ThreadPoolExecutor(
+                max_workers=self._gzip_workers, thread_name_prefix="eyeflow-gzip",
+            )
+        return _write_parallel_gzip_block(
+            dataset, key, values, self._gzip_executor, self._gzip_workers,
+        )
 
     def fill(self, value):
         # Initialization is the HDF5 fill-value declaration, not a page scan.
@@ -190,6 +220,9 @@ class _H5ArrayBuilder(H5Array):
             raise ValueError("Only initial NaN fill is supported by an incremental array.")
 
     def close(self, *, success):
+        if self._gzip_executor is not None:
+            self._gzip_executor.shutdown(cancel_futures=True)
+            self._gzip_executor = None
         if self._file is not None:
             started = perf_counter()
             try:

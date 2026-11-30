@@ -142,6 +142,9 @@ class SegmentMapOutputTests(unittest.TestCase):
                 self.writes = []
 
             def __setitem__(self, key, value):
+                raise AssertionError("Expected a complete block write")
+
+            def write_aligned_block(self, key, value):
                 self.writes.append(key)
                 self.values[key] = value
 

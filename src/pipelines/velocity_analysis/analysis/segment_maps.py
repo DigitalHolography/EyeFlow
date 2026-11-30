@@ -238,12 +238,15 @@ def _interpolate_segment_gpu(
 ) -> None:
     """Fourier-resample bounded pixel batches, including shared beat endpoints."""
 
+    write_beat = getattr(output, "write_aligned_block", output.__setitem__)
     y_count, x_count = maps.shape[-2:]
     lengths = np.diff(boundaries) + 1
     if np.all(lengths == time_count + 1):
         # Avoid device transfers when every beat requires only a copy.
         for beat_index, start in enumerate(boundaries[:-1]):
-            output[:, :, :, beat_index, branch_index, radius_index] = maps[(*source_index, slice(int(start), int(start) + time_count))].transpose(2, 1, 0)
+            values = maps[(*source_index, slice(int(start), int(start) + time_count))]
+            write_beat((slice(None), slice(None), slice(None), beat_index, branch_index, radius_index),
+                       values.transpose(2, 1, 0))
         return
 
     beat_count = lengths.size
@@ -297,7 +300,8 @@ def _interpolate_segment_gpu(
             del source, results, downloaded
         if assembled is not None:
             for offset, beat in enumerate(range(first, last)):
-                output[:, :, :, beat, branch_index, radius_index] = assembled[offset]
+                write_beat((slice(None), slice(None), slice(None), beat, branch_index, radius_index),
+                           assembled[offset])
 
 
 def _segment_map_worker_count(segment_count: int) -> int:
