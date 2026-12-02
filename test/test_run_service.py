@@ -12,6 +12,7 @@ import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -32,11 +33,13 @@ from input_output.output_manager import OutputType  # noqa: E402
 from input_output.writers.h5 import open_h5 as real_open_h5  # noqa: E402
 from pipeline_engine import ExecutionVariant, PipelineDescriptor, PipelineOption, ProcessPipeline
 from pipeline_engine.execution.run_service import (  # noqa: E402
+    RunResult,
     execute_run,
     expand_run_inputs,
     resolve_run_spec,
 )
 from utils.logger import Logger  # noqa: E402
+from ui.controllers.progress import ProgressController  # noqa: E402
 from ui.controllers.run import RunController  # noqa: E402
 
 
@@ -126,6 +129,61 @@ def test_run_controls_enable_run_buttons() -> None:
 
     minimal_run.configure.assert_called_once_with(state="disabled")
     advanced_run.configure.assert_called_once_with(state="disabled")
+
+
+def test_gui_yields_during_a_log_backlog_and_saves_every_message(tmp_path, monkeypatch):
+    logger = Logger(settings_path=tmp_path / "settings.json")
+    monkeypatch.setattr(Logger, "_current", logger)
+    callbacks = Queue()
+    displayed = StringIO()
+    widget = Mock()
+    widget.insert.side_effect = lambda _index, text: displayed.write(text)
+    widget.get.side_effect = lambda *_indices: displayed.getvalue()
+    app = SimpleNamespace(
+        after=lambda _delay, callback: callbacks.put(callback),
+        run_log=widget,
+        run_progress_var=Mock(),
+        minimal_status_var=Mock(),
+        _progress_total_units=1.0,
+        _progress_completed_units=0.0,
+        _pipeline_run_active=True,
+        _pipeline_ui_events=Queue(),
+    )
+    app.progress_controller = ProgressController(app)
+    app.progress_controller.reset_run_log("Starting run\n")
+    widget.get.reset_mock()
+    controller = RunController.__new__(RunController)
+    controller.app = app
+
+    messages = [f"[PERF] input région {index}" for index in range(500)]
+    for message in messages[:200]:
+        controller._queue_log(message)
+    controller._queue_pipeline_ui_event("progress", None)
+    for message in messages[200:]:
+        controller._queue_log(message)
+    output = tmp_path / "output.h5"
+    controller._queue_pipeline_ui_event("success", RunResult((output,), ()))
+
+    controller.drain_pipeline_ui_events()
+
+    assert app._pipeline_run_active
+    assert not callbacks.empty()
+    assert messages[0] in logger.path.read_text(encoding="utf-8")
+    assert messages[-1] not in displayed.getvalue()
+
+    for _ in range(10):
+        if callbacks.empty():
+            break
+        callbacks.get_nowait()()
+
+    expected = "\n".join(("Starting run", *messages, f"Completed. Output file: {output}", ""))
+    assert logger.path.read_text(encoding="utf-8") == displayed.getvalue() == expected
+    assert widget.insert.call_count < len(messages)
+    widget.get.assert_not_called()
+    app.run_progress_var.set.assert_called_once_with(100.0)
+    app.minimal_status_var.set.assert_called_once_with("Process ended.")
+    assert not app._pipeline_run_active
+    assert app._pipeline_ui_events is None
 
 
 def _descriptor(*, visibility: str = "visible") -> PipelineDescriptor:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from utils.logger import Logger, LogLevel, format_log_message
@@ -22,11 +23,13 @@ class ProgressController:
     def persist_run_log_snapshot(self) -> None:
         try:
             logger = Logger.current()
-            logger.write_snapshot(self.app.run_log.get("1.0", "end-1c"))
+            if self.app._last_saved_run_log_path == logger.path and logger.path.is_file():
+                return
+            self.app._last_saved_run_log_path = logger.write_snapshot(
+                self.app.run_log.get("1.0", "end-1c")
+            )
         except OSError:
             self.app._last_saved_run_log_path = None
-            return
-        self.app._last_saved_run_log_path = logger.last_saved_path
 
     def open_run_log_file(self) -> None:
         log_path = self.run_log_path()
@@ -87,6 +90,7 @@ class ProgressController:
         self.app.run_log.delete("1.0", "end")
         self.app.run_log.insert("end", message)
         self.app.run_log.configure(state="disabled")
+        self.app._last_saved_run_log_path = None
         self.persist_run_log_snapshot()
 
     def log_run(
@@ -94,12 +98,21 @@ class ProgressController:
         text: str,
         level: LogLevel | str | None = None,
     ) -> None:
-        text = format_log_message(text, level)
+        self.log_run_batch((format_log_message(text, level),))
+
+    def log_run_batch(self, messages: Sequence[str]) -> None:
+        """Display and save a batch of formatted log messages."""
+        text = "".join(f"{message}\n" for message in messages)
         self.app.run_log.configure(state="normal")
-        self.app.run_log.insert("end", f"{text}\n")
+        self.app.run_log.insert("end", text)
         self.app.run_log.see("end")
         self.app.run_log.configure(state="disabled")
-        self.persist_run_log_snapshot()
+        if self.app._last_saved_run_log_path is not None:
+            try:
+                self.app._last_saved_run_log_path = Logger.current().append_to_run_log(text)
+            except OSError:
+                # The widget retains the complete log for recovery on open or completion.
+                self.app._last_saved_run_log_path = None
 
     def show_run_error_dialog(self, message: str) -> None:
         self.app.bell()

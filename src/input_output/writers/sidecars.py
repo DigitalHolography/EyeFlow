@@ -12,8 +12,9 @@ def write_json_file(path: str | Path, values: Mapping[str, object]) -> Path:
     return target
 
 
-def write_text_file(path: str | Path, content: str) -> Path:
+def write_text_file(path: str | Path, content: str, *, append: bool = False) -> Path:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    with target.open("a" if append else "w", encoding="utf-8") as stream:
+        stream.write(content)
     return target

@@ -14,6 +14,8 @@ from utils.logger import Logger, LogLevel
 from ..services import services_for
 
 _PipelineUiEvent = tuple[str, object]
+_UI_POLL_INTERVAL_MS = 50
+_UI_EVENT_BATCH_SIZE = 128
 
 
 @dataclass(frozen=True)
@@ -170,7 +172,7 @@ class RunController:
         )
         self.app._pipeline_run_thread = thread
         thread.start()
-        self.app.after(50, self.drain_pipeline_ui_events)
+        self.app.after(_UI_POLL_INTERVAL_MS, self.drain_pipeline_ui_events)
 
     def stop_process(self) -> None:
         if not getattr(self.app, "_pipeline_run_active", False):
@@ -202,6 +204,7 @@ class RunController:
         self._set_stop_controls_enabled(active)
         if not active:
             self.app._pipeline_run_thread = None
+            self.app.progress_controller.persist_run_log_snapshot()
 
     def _set_run_controls_enabled(self, enabled: bool) -> None:
         state = "normal" if enabled else "disabled"
@@ -237,7 +240,7 @@ class RunController:
 
         self._handle_pending_pipeline_events(events)
         if getattr(self.app, "_pipeline_run_active", False):
-            self.app.after(50, self.drain_pipeline_ui_events)
+            self.app.after(_UI_POLL_INTERVAL_MS, self.drain_pipeline_ui_events)
         else:
             self.app._pipeline_ui_events = None
 
@@ -245,17 +248,24 @@ class RunController:
         self,
         events: Queue[_PipelineUiEvent],
     ) -> None:
-        while True:
+        messages = []
+        for _ in range(_UI_EVENT_BATCH_SIZE):
             try:
                 event_type, payload = events.get_nowait()
             except Empty:
-                return
+                break
+            if event_type == "log":
+                messages.append(str(payload))
+                continue
+            if messages:
+                self.app.progress_controller.log_run_batch(messages)
+                messages.clear()
             self._handle_pipeline_ui_event(event_type, payload)
+        if messages:
+            self.app.progress_controller.log_run_batch(messages)
 
     def _handle_pipeline_ui_event(self, event_type: str, payload: object) -> None:
-        if event_type == "log":
-            self.app.progress_controller.log_run(str(payload))
-        elif event_type == "file_start":
+        if event_type == "file_start":
             assert isinstance(payload, _FileStarted)
             self._handle_file_started(payload)
         elif event_type == "pipeline_start":
