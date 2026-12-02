@@ -136,10 +136,10 @@ when `/spectrograms` is available. Shared products use
 
 A nonfinite included pixel makes its spatial reduction NaN; excluded pixels do
 not matter. Negative finite spatial reductions are clamped to zero afterward.
-An empty gap mask skips gap products while whole-frame products remain. Detected
-moments cardiac timing is preferred, then detected band-ratio timing. Without
-detected timing, spatial products remain and beat products are omitted. Beats
-are resampled to 128 phases in `[0, 1)` without interpolation across NaNs.
+An empty gap mask skips gap products while whole-frame products remain. Gap
+spectra use detected Doppler moments timing from an available velocity workflow.
+Without detected timing, spatial products remain and beat products are omitted.
+Beats are resampled to 128 phases in `[0, 1)` without interpolation across NaNs.
 Early and late windows are closed `[0, 1/3]` and `[1/3, 1]`; a boundary sample
 can belong to both. Aggregations ignore NaNs and retain NaN where no valid
 samples exist. `BandLimited` uses signed reconstruction and the configured
@@ -154,8 +154,8 @@ descriptive: it does not reject beats or change metrics. The source pipeline's
 
 The persisted `velocity_estimation_method` setting selects `doppler_moments`,
 `bandratio`, or `both` (default). `frequency_bands` is an accepted legacy setting
-alias and the internal band workflow identifier. Only selected workflows load
-inputs and run downstream products. The two methods execute independently:
+alias and the internal band workflow identifier. Only selected workflows
+publish velocity products. The two velocity estimators use different inputs:
 
 - Moments derive RMS frequency as `sqrt(M2 / spatial_mean(M0))`, flooring the
   denominator at float32 epsilon and preserving NaNs.
@@ -164,11 +164,14 @@ inputs and run downstream products. The two methods execute independently:
   negative inputs are clamped only in the estimator.
 
 Both use the shared local-background difference and conversion to **physical
-velocity in mm/s**. Each successful method detects its own cardiac cycles from
-its physical velocity, then runs downstream analyses with isolated state and
-`/ProcessingMoments` or `/ProcessingBandRatio` output. The workflows share
-segmentation and spectral results. Preserve method, calibration, quantity,
-unit, and timing provenance. Legacy dimensionless velocity metadata is invalid.
+velocity in mm/s**. Systole detection uses Doppler moments velocity for both
+workflows. A band-ratio-only run uses M0 and M2 for timing when available.
+If Doppler moments cannot provide detected boundaries, velocity analysis uses
+one full-record fallback cycle. Each workflow uses its own velocity signals
+for downstream analyses and writes to `/ProcessingMoments` or
+`/ProcessingBandRatio`. The timing datasets record the detection method and
+vessel source. The workflows share segmentation and gap spectra. Legacy
+dimensionless velocity metadata is invalid.
 A failed method does not erase the other's accepted products; run status and
 failure attributes identify partial results.
 

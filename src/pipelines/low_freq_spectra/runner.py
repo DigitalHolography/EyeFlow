@@ -81,8 +81,6 @@ def _beats(ctx):
         if candidate is not None and candidate.cardiac_cycle_source != "none" and candidate.cycle_boundary_indexes.size >= 2:
             timing = candidate
             break
-    if timing is not None and method == "frequency_bands":
-        Logger.log_warning("Low-frequency spectra use band-ratio cardiac cycles: detected Doppler moments timing is unavailable.")
     ctx.dag.handoff("beats", run_gap_analysis(ctx, timing, timing_method=method))
 
 

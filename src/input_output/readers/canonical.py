@@ -147,7 +147,7 @@ def iter_aligned_spectrogram_frames(spectrograms):
 
 
 def _optional_moment(loader):
-    """Malformed inactive moments must not disable the band workflow."""
+    """Keep band velocity available when a moments input for timing is unusable."""
     try:
         return loader()
     except (KeyError, ValueError, TypeError):

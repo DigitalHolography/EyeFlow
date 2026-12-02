@@ -23,6 +23,9 @@ class DisplacementTiming:
     def attrs(self) -> dict[str, object]:
         return {
             "cycle_boundary_workflow": self.workflow,
+            "cardiac_cycle_detection_method": self.velocity.provenance.get(
+                "cardiac_cycle_detection_method", self.workflow,
+            ),
             "cycle_boundary_vessel_source": self.velocity.cardiac_cycle_source,
             "cycle_boundary_indices": self.boundaries,
             "cycle_boundary_index_base": np.int32(0),
@@ -32,7 +35,7 @@ class DisplacementTiming:
 
 
 def select_displacement_timing(ctx) -> DisplacementTiming | None:
-    """Prefer moments timing, then fall back to calibrated band-ratio timing."""
+    """Prefer the moments result when both workflows publish detected timing."""
 
     workflows = velocity_workflows(ctx)
     for workflow, candidate in (

@@ -8,8 +8,10 @@ import h5py
 import numpy as np
 import pytest
 
+from app_settings import UserSettings
 from input_output.writers.h5_output import PipelineH5Output
 from input_output.schema import EyeFlowOutputPaths
+from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_ROOTS, processing_path
 from pipeline_engine import PipelineDAG
 from pipelines import load_pipeline_catalog
 from pipelines.low_freq_spectra.metrics import (
@@ -50,6 +52,7 @@ def _ctx(output):
         _write_frequency_table(output, output[schema.spectrograms_masked].shape[1], 32000)
     return SimpleNamespace(
         output=SimpleNamespace(h5=PipelineH5Output(output)),
+        settings=UserSettings(values={}),
     )
 
 
@@ -59,18 +62,22 @@ def _moments(boundaries, frame_count, source="artery"):
         cycle_boundary_indexes=boundaries,
         cycle_durations_seconds=np.diff(boundaries) * 0.1,
         cardiac_cycle_source=source,
+        provenance={"cardiac_cycle_detection_method": "doppler_moments"},
         continuous=lambda vessel, raw: np.zeros(frame_count),
     )
 
 
-def test_runner_publishes_per_beat_output_with_moments_timing(tmp_path):
+@pytest.mark.parametrize("workflow", ["doppler_moments", "frequency_bands"])
+def test_runner_publishes_per_beat_output_with_moments_timing(tmp_path, workflow):
     schema = EyeFlowOutputPaths.active()
     with h5py.File(tmp_path / "out.h5", "w") as output:
         values = np.full((9, 2), 5, dtype=np.float32)
         values[1, 0] = 50
         source = output.create_dataset(schema.spectrograms_masked, data=values)
         source.attrs["unit"] = "power_unit"
-        metrics = run_gap_analysis(_ctx(output), _moments([0, 2, 4, 6, 8], 9))
+        metrics = run_gap_analysis(
+            _ctx(output), _moments([0, 2, 4, 6, 8], 9), timing_method=workflow,
+        )
         PipelineH5Output(output).write_many(metrics)
         raw = output[schema.spectrograms_masked_per_beat]
         assert raw.shape == (128, 2, 4)
@@ -79,9 +86,10 @@ def test_runner_publishes_per_beat_output_with_moments_timing(tmp_path):
         assert raw.attrs["source_path"] == "/ProcessingSpectrograms/Gaps/SpatialMedian"
         assert list(raw.attrs["dimDesc"]) == ["phase", "freq", "beat"]
         np.testing.assert_array_equal(raw.attrs["cycle_boundary_indices"], [0, 2, 4, 6, 8])
-        assert raw.attrs["cycle_boundary_workflow"] == "doppler_moments"
-        assert raw.attrs["cycle_boundary_source_path"] == (
-            "/" + schema.cardiac_cycle.systolic_peak_frame_indices
+        assert raw.attrs["cycle_boundary_workflow"] == workflow
+        assert raw.attrs["cardiac_cycle_detection_method"] == "doppler_moments"
+        assert raw.attrs["cycle_boundary_source_path"] == "/" + processing_path(
+            schema.cardiac_cycle.systolic_peak_frame_indices, VELOCITY_WORKFLOW_ROOTS[workflow],
         )
         svd = output[schema.spectrograms_masked_per_beat_svd_continuous]
         assert svd.name == "/ProcessingSpectrograms/Gaps/PerBeat/SVDContinuous"

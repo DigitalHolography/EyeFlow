@@ -30,7 +30,7 @@ def run_gap_analysis(
     valley_neighborhood_length: int | None = None,
     early_interval=DEFAULT_EARLY_PHASE_INTERVAL, late_interval=DEFAULT_LATE_PHASE_INTERVAL,
 ) -> dict[str, object]:
-    """Use explicitly selected moments or fallback band-ratio cardiac timing."""
+    """Use cardiac timing from an available velocity output namespace."""
     schema = EyeFlowOutputPaths.active()
     source = ctx.output.h5.get(schema.spectrograms_masked)
     if source is None:
@@ -53,19 +53,18 @@ def run_gap_analysis(
         raise ValueError("Gap spectra and selected cardiac timing must share the same frame count.")
 
     per_beat = gap_spectrograms_per_beat(source[()], boundaries)
-    timing_label = "moments" if timing_method == "doppler_moments" else "band-ratio"
     attrs = {
         **dict(source.attrs),
         "dimDesc": ["phase", "freq", "beat"],
         "source_path": "/" + schema.spectrograms_masked,
-        "definition": (
-            "spatial median gap band power linearly resampled "
-            f"between {timing_label} beat boundaries"
-        ),
+        "definition": "spatial median gap band power linearly resampled between beat boundaries",
         "cycle_boundary_source_path": "/" + processing_path(
             schema.cardiac_cycle.systolic_peak_frame_indices, VELOCITY_WORKFLOW_ROOTS[timing_method],
         ),
         "cycle_boundary_workflow": timing_method,
+        "cardiac_cycle_detection_method": getattr(timing, "provenance", {}).get(
+            "cardiac_cycle_detection_method", timing_method,
+        ),
         "cycle_boundary_vessel_source": timing.cardiac_cycle_source,
         "cycle_boundary_indices": boundaries,
         "cycle_boundary_index_base": 0,

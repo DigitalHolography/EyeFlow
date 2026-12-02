@@ -35,6 +35,10 @@ def pack_velocity_outputs(
         if key not in {"unit", "velocity_quantity"}
     }
     frequency_attrs.update({"unit": "Hz", "quantity": "rms_frequency"})
+    timing_attrs = {
+        key: value for key, value in velocity.provenance.items()
+        if key.startswith("cardiac_cycle_detection_")
+    }
     outputs = {
         analysis_paths.velocity_map_avg_masked: _spatial_map_value(
             velocity.maps.velocity_average_masked,
@@ -50,10 +54,12 @@ def pack_velocity_outputs(
         ),
         cycle_paths.systolic_peak_frame_indices: metric_value(
             velocity.cycle_boundary_indexes,
+            attrs=timing_attrs,
         ),
         cycle_paths.systolic_cycle_duration_seconds: metric_value(
             velocity.cycle_durations_seconds,
             unit="s",
+            attrs=timing_attrs,
         ),
         cycle_paths.spectral_fundamental_frequency_hz: metric_value(
             spectral.fundamental_hz,

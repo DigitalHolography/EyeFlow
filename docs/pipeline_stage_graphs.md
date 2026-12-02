@@ -15,6 +15,7 @@ graph stages must not bypass handoff for HDF5 writes.
 
 | Declaration | Meaning |
 |---|---|
+| `InputUse` | Declares the HD or DV access pattern for input planning and prefetch |
 | `requires` | Product must have been handed off |
 | `optional_requires` | Wait for the producer, then read with `ctx.dag.get` if available |
 | `after` | Named stage must finish successfully |
@@ -28,6 +29,24 @@ consumers of a missing required product skip. Independent stages continue.
 Stage statuses, failures, skips, timings, and accepted product paths are
 recorded in the result.
 
+## Shared products
+
+Look for an existing stage product before adding orchestration. Use
+`requires` for a value the consumer needs and reserve `after` for a dependency
+on stage completion alone. Source adapters validate HD and DV inputs when
+they are opened or read.
+
+Give each calculation shared across workflow variants one producer before
+fan-out. Resolve any fallback common to all consumers in that producer and
+hand off the result once. Use `optional_requires` when a consumer has useful
+work it can do independently of an absent product. Declare prerequisite inputs
+for every workflow selection that consumes the product.
+
+In the velocity graph, `cardiac_timing` produces one set of beat boundaries
+from Doppler moments. A band-ratio-only run can read moments for timing and
+publish only band-ratio outputs. Both workflows consume the timing product
+and apply it to their own velocity signals. [Velocity core graph](../src/pipelines/velocity/runner.py)
+
 ## Artifacts, processes, and variants
 
 `artifact=True` stages become eligible as soon as their declared products are
@@ -36,11 +55,11 @@ background artifact pool. `wait_for_artifacts=True` creates a barrier for a
 consumer such as the report pipeline. Output writers register artifact
 ownership so rollback removes only files owned by the failing invocation.
 
-Cross-pipeline values use `ProductRequirement` and an exposed `ProductSpec`;
-the product exchange keeps identity and lifetime explicit across process work.
-Each velocity workflow has its own context, product store, status, HDF5 root,
-and artifact namespace. Graph handles remain invocation-local, and compute
-threads return results to the owning pipeline thread before handoff.
+To share a stage product with another pipeline, expose its `ProductSpec` and
+declare a `ProductRequirement` in the consumer. Each velocity workflow has its
+own context, product store, status, HDF5 root, and artifact namespace after
+fan-out. Graph handles remain invocation-local, and compute threads return
+results to the owning pipeline thread before handoff.
 
 See `src/pipeline_engine/stage_graph/`,
 `src/pipeline_engine/product_exchange/`, and `test/test_pipeline_graphs.py` for

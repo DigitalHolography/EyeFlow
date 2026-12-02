@@ -1,4 +1,4 @@
-"""Orchestrate dual velocity estimation and workflow-specific cardiac cycles."""
+"""Orchestrate velocity estimation and shared Doppler moments beat timing."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import numpy as np
 from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
     CardiacCycleAnalysis,
     cardiac_cycles_from_available_vessel,
+    missing_vessel_cardiac_cycles,
+    spectral_cardiac_cycle_analysis,
 )
 from data_manager import InvocationResource
 from input_output.schema.eyeflow_output import (
@@ -38,7 +40,8 @@ def _inputs(ctx):
     Logger.log("Starting velocity core processing...")
     sources = {}
     failures = {}
-    for method in getattr(ctx, "velocity_workflows", VELOCITY_WORKFLOW_ROOTS):
+    methods = ctx.velocity_workflows
+    for method in dict.fromkeys((*methods, "doppler_moments")):
         method_ctx = copy(ctx)
         method_ctx.velocity_estimation_method = method
         try:
@@ -47,49 +50,60 @@ def _inputs(ctx):
             failures[method] = str(exc)
             Logger.log_warning(f"Skipping {method}: {exc}")
 
-    if not sources:
+    reference = next((sources[method] for method in methods if method in sources), None)
+    if reference is None:
         raise RuntimeError(f"No selected velocity workflow has usable inputs: {failures}")
-    reference_shape = _source_shape(next(iter(sources.values())))
     ctx.dag.handoff("inputs", (
         {method: InvocationResource(source) for method, source in sources.items()},
-        failures, reference_shape,
+        failures, _source_shape(reference),
     ))
 
 
 def _estimates(ctx):
     sources, initial_failures, reference_shape = ctx.dag.require("inputs")
     failures = dict(initial_failures)
-    estimates = {method: _estimate_available(ctx, source, reference_shape, failures)
-                 for method, source in sources.items()}
+    estimates = {
+        method: _estimate_available(ctx, source, reference_shape, failures)
+        for method, source in sources.items()
+    }
     ctx.dag.handoff("estimates", (estimates, failures))
+
+
+def _cardiac_timing(ctx):
+    sources, _, reference_shape = ctx.dag.require("inputs")
+    estimates, _ = ctx.dag.require("estimates")
+    dt_seconds = next(iter(sources.values())).holodoppler.timing.dt_seconds
+    moments = estimates.get("doppler_moments")
+    if moments is None:
+        analysis, vessel = missing_vessel_cardiac_cycles(reference_shape[0], dt_seconds), "none"
+    else:
+        analysis, vessel = detect_velocity_cardiac_cycles(moments, dt_seconds=dt_seconds)
+    _log_cardiac_cycle_warnings(analysis, vessel, dt_seconds=dt_seconds)
+    ctx.dag.handoff("cardiac_timing", (analysis, vessel, dt_seconds))
 
 
 def _cycles(ctx):
     sources, _, _ = ctx.dag.require("inputs")
     estimates, initial_failures = ctx.dag.require("estimates")
-    failures = dict(initial_failures)
+    cycle_analysis, cycle_source, dt_seconds = ctx.dag.require("cardiac_timing")
+    failures = {
+        method: error for method, error in initial_failures.items()
+        if method in ctx.velocity_workflows
+    }
     variants = []
-    for method, velocity_data in estimates.items():
+    for method in ctx.velocity_workflows:
+        velocity_data = estimates.get(method)
         if velocity_data is None:
             continue
         source = sources[method]
         try:
-            cycle_analysis, cycle_source = detect_velocity_cardiac_cycles(
-                velocity_data,
-                dt_seconds=float(source.holodoppler.timing.dt_seconds),
-            )
-            _log_cardiac_cycle_warnings(
-                cycle_analysis,
-                cycle_source,
-                dt_seconds=float(source.holodoppler.timing.dt_seconds),
-            )
             provenance = {
                 **physical_velocity_provenance(
                     velocity_estimation_method=method,
                     band_ratio_frequency_scale_hz=source.band_ratio_frequency_scale_hz,
                 ),
                 **velocity_data.provenance,
-                "cardiac_cycle_detection_method": method,
+                "cardiac_cycle_detection_method": "doppler_moments",
                 "cardiac_cycle_detection_quantity": "physical_velocity",
                 "cardiac_cycle_detection_unit": "mm/s",
                 "cardiac_cycle_detection_source": cycle_source,
@@ -98,8 +112,14 @@ def _cycles(ctx):
                 replace(velocity_data, provenance=provenance),
                 cycle_analysis,
                 cycle_source,
-                dt_seconds=float(source.holodoppler.timing.dt_seconds),
+                dt_seconds=dt_seconds,
             )
+            if method == "frequency_bands" and cycle_source != "none":
+                # Use the shared systoles to guide the band's own velocity spectrum.
+                spectral = spectral_cardiac_cycle_analysis(
+                    result.continuous(cycle_source), dt_seconds, result.cycle_boundary_indexes.size,
+                )
+                result = replace(result, cardiac_cycle=replace(cycle_analysis, spectral=spectral))
             root = VELOCITY_WORKFLOW_ROOTS[method]
             variants.append(
                 ExecutionVariant(
@@ -156,10 +176,14 @@ def velocity_graph(*, options=()):
         StageSpec("estimates", _estimates, requires=("inputs",), products=(ProductSpec("estimates"),), inputs=(
             InputUse("hd.moment0", InputAccess.SEQUENTIAL, when="doppler_moments"),
             InputUse("hd.moment2", InputAccess.SEQUENTIAL, when="doppler_moments"),
+            InputUse("hd.moment0", InputAccess.SEQUENTIAL, optional=True, when="frequency_bands"),
+            InputUse("hd.moment2", InputAccess.SEQUENTIAL, optional=True, when="frequency_bands"),
             InputUse("hd.band_low", InputAccess.SEQUENTIAL, when="frequency_bands"),
             InputUse("hd.band_high", InputAccess.SEQUENTIAL, when="frequency_bands"),
         )),
-        StageSpec("cardiac_cycles", _cycles, requires=("inputs", "estimates"),
+        StageSpec("cardiac_timing", _cardiac_timing, requires=("inputs", "estimates"),
+                  products=(ProductSpec("cardiac_timing"),)),
+        StageSpec("cardiac_cycles", _cycles, requires=("inputs", "estimates", "cardiac_timing"),
                   products=(ProductSpec("workflows"),)),
         StageSpec("publish", _publish, requires=("workflows",), products=tuple(
             ProductSpec(method + "_outputs", pack=lambda value, ctx: value, optional=True)
@@ -181,8 +205,6 @@ def _source_shape(source):
 
 
 def _estimate_available(ctx, source, reference_shape, failures):
-    if source is None:
-        return None
     try:
         if _source_shape(source) != reference_shape:
             raise ValueError("Both workflows must share (frame, y, x) dimensions.")
@@ -196,7 +218,10 @@ def _estimate_available(ctx, source, reference_shape, failures):
 def _estimate(ctx, source):
     images = source.image_maps
     segmentation = source.segmentation
-    retain_velocity_map = _pipeline_scheduled(ctx, "velocity_analysis")
+    retain_velocity_map = (
+        source.velocity_estimation_method in ctx.velocity_workflows
+        and _pipeline_scheduled(ctx, "velocity_analysis")
+    )
     scratch = getattr(getattr(ctx, "runtime", None), "scratch", None)
     return estimate_retinal_velocity(
         image_maps=images,
@@ -254,14 +279,14 @@ def _log_cardiac_cycle_warnings(
 
     if source == "none":
         Logger.log_warning(
-            "No usable systole sequence was detected in the artery or vein; "
-            "the full recording is retained as one fallback cardiac cycle."
+            "Doppler moments did not provide a usable systole sequence in the artery or vein. "
+            "The full recording is retained as one fallback cardiac cycle."
         )
         return
 
     for gap in getattr(analysis.systole, "suspected_missed_beat_gaps", ()):
         Logger.log_warning(
-            "Possible missed systole in the "
+            "Possible missed systole in the Doppler moments "
             f"{source} signal: frames {gap.start_index} to {gap.stop_index} "
             f"span {gap.estimated_multiple}x the estimated cardiac period "
             f"({gap.interval_samples * dt_seconds:.3f}s versus "

@@ -1,16 +1,23 @@
+import json
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import h5py
 import numpy as np
+import pytest
 
+from app_settings import UserSettings
 from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
     SuspectedMissedBeatGap,
 )
 from calculations.topology import OpticDisc
+from input_output.output_manager import OutputManager
+from input_output.runs.layout import HoloRunLayout
 from input_output.schema import (
     DopplerViewMetadata,
+    EyeFlowOutputPaths,
     HolodopplerMetadata,
     HolodopplerTiming,
     ImageMaps,
@@ -19,36 +26,36 @@ from input_output.schema import (
     RetinalSourceData,
     VesselMasks,
 )
-from pipelines.velocity.runner import detect_velocity_cardiac_cycles
+from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH, DV_VEIN_MASK_PATH
+from input_output.schema.eyeflow_output import processing_path
+from input_output.schema.holodoppler import HD_BAND_HF_PATH, HD_BAND_LF_PATH
+from pipeline_engine.execution.runtime import run_pipelines_to_output
+from pipelines import load_pipeline_catalog
 from pipelines.velocity.models import (
-    RetinalVelocity,
     RetinalVelocityData,
     RetinalVelocityMaps,
     VesselVelocitySignals,
 )
-from pipelines.velocity.runner import _log_cardiac_cycle_warnings, velocity
+from pipelines.velocity.runner import _log_cardiac_cycle_warnings, detect_velocity_cardiac_cycles
 from pipelines.velocity.signal_processing import build_velocity
 
 
 class RetinalVelocityTests(unittest.TestCase):
-    def test_detector_receives_each_workflows_unfiltered_signed_physical_velocity(self):
-        for method, scale in (("doppler_moments", 1.0), ("frequency_bands", 1e-4)):
-            with self.subTest(method=method):
-                data = replace(
-                    _retinal_velocity_data(np.ones((6, 3, 3), dtype=np.float32)),
-                    artery=_vessel_signals((np.arange(6, dtype=np.float32) - 2) * scale),
-                    vein=_vessel_signals((3 - np.arange(6, dtype=np.float32)) * scale),
-                    provenance={"velocity_estimation_method": method},
-                )
-                with patch(
-                    "pipelines.velocity.runner.cardiac_cycles_from_available_vessel",
-                    return_value=(_cardiac_cycle(), "artery"),
-                ) as detector:
-                    detect_velocity_cardiac_cycles(data, dt_seconds=0.02)
-                artery, vein = detector.call_args.args
-                self.assertIs(artery, data.artery.velocity)
-                self.assertIs(vein, data.vein.velocity)
-                self.assertEqual(detector.call_args.kwargs["dt_seconds"], 0.02)
+    def test_detector_receives_unfiltered_signed_physical_velocity(self):
+        data = replace(
+            _retinal_velocity_data(np.ones((6, 3, 3), dtype=np.float32)),
+            artery=_vessel_signals(np.arange(6, dtype=np.float32) - 2),
+            vein=_vessel_signals(3 - np.arange(6, dtype=np.float32)),
+        )
+        with patch(
+            "pipelines.velocity.runner.cardiac_cycles_from_available_vessel",
+            return_value=(_cardiac_cycle(), "artery"),
+        ) as detector:
+            detect_velocity_cardiac_cycles(data, dt_seconds=0.02)
+        artery, vein = detector.call_args.args
+        self.assertIs(artery, data.artery.velocity)
+        self.assertIs(vein, data.vein.velocity)
+        self.assertEqual(detector.call_args.kwargs["dt_seconds"], 0.02)
 
     def test_continuous_velocity_filters_raw_signal_without_double_filtering(self):
         cycle = _cardiac_cycle()
@@ -86,6 +93,68 @@ class RetinalVelocityTests(unittest.TestCase):
         self.assertIn("frames 100 to 180", message)
         self.assertIn("2x the estimated cardiac period", message)
         self.assertIn("retained", message)
+
+
+@pytest.mark.parametrize(("selection", "has_moments"), [
+    ("both", True),
+    ("bandratio", True),
+    ("bandratio", False),
+])
+def test_band_ratio_uses_moments_beat_timing(
+    tmp_path, inline_output_service, selection, has_moments,
+):
+    hd_path, dv_path = tmp_path / "HD.h5", tmp_path / "DV.h5"
+    frames = np.arange(360)
+    volume = np.ones((frames.size, 16, 16), dtype=np.float32)
+    artery = np.zeros(volume.shape[1:], dtype=bool)
+    artery[8, 10] = True
+    centers = np.arange(45, 340, 70)
+    pulse = np.exp(-0.5 * ((frames[:, None] - centers) / 5) ** 2).sum(axis=1)
+    band_high = 2 * volume
+    band_high[:, artery] = (3 + np.roll(pulse, 15))[:, None]
+    with h5py.File(hd_path, "w") as hd:
+        hd["HD_parameters"] = json.dumps({
+            "sampling_freq": 100, "batch_stride": 1, "pixel_pitch": [20e-6, 20e-6],
+        })
+        if has_moments:
+            moment_frequency = 2000 * volume
+            moment_frequency[:, artery] = (2200 + 500 * pulse)[:, None]
+            hd["moment0"] = volume
+            hd["moment2"] = moment_frequency**2
+        hd[HD_BAND_LF_PATH] = volume
+        hd[HD_BAND_HF_PATH] = band_high
+    with h5py.File(dv_path, "w") as dv:
+        dv[DV_ARTERY_MASK_PATH] = artery
+        dv[DV_VEIN_MASK_PATH] = np.zeros_like(artery)
+
+    pipelines, _ = load_pipeline_catalog()
+    descriptor = next(pipeline for pipeline in pipelines if pipeline.name == "velocity")
+    output_path = run_pipelines_to_output(
+        output_manager=OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.holo")),
+        pipelines=[descriptor],
+        holodoppler_h5=hd_path,
+        dopplerview_h5=dv_path,
+        settings=UserSettings(values={"velocity_estimation_method": selection}),
+    )
+    schema = EyeFlowOutputPaths.active()
+    index_path = schema.cardiac_cycle.systolic_peak_frame_indices
+    duration_path = schema.cardiac_cycle.systolic_cycle_duration_seconds
+    with h5py.File(output_path) as output:
+        boundaries = output[processing_path(index_path, "ProcessingBandRatio")]
+        durations = output[processing_path(duration_path, "ProcessingBandRatio")]
+        assert boundaries.attrs["cardiac_cycle_detection_method"] == "doppler_moments"
+        expected_source = "artery" if has_moments else "none"
+        assert boundaries.attrs["cardiac_cycle_detection_source"] == expected_source
+        if has_moments:
+            np.testing.assert_allclose(boundaries[()], centers - 5, rtol=0, atol=1)
+        else:
+            np.testing.assert_array_equal(boundaries[()], [0, frames.size - 1])
+        np.testing.assert_allclose(durations[()], np.diff(boundaries[()]) / 100)
+        if selection == "both":
+            np.testing.assert_array_equal(boundaries[()], output[index_path][()])
+            np.testing.assert_array_equal(durations[()], output[duration_path][()])
+        else:
+            assert "ProcessingMoments" not in output
 
 
 def _cardiac_cycle():
