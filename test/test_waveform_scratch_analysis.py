@@ -64,23 +64,24 @@ class ChunkedAnalysisAndSchemaTests(unittest.TestCase):
 
         np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
 
-    def test_inpaint_fallback_bounds_only_unstable_frames_using_their_own_background(self):
-        frames = np.arange(1, 5, dtype=np.float32).reshape(1, 2, 2)
-        frames = frames * np.array([1, 10, 100], dtype=np.float32)[:, None, None]
-        mask = np.asarray([[True, False], [False, False]])
-        inpainted = np.array([
-            [[100.0, 2.0], [3.0, 4.0]],
-            [[np.inf, -100.0], [30.0, 500.0]],
-            [[np.nan, -100.0], [300.0, 500.0]],
+    def test_reconstruction_flags_and_repairs_outliers_using_each_frames_background(self):
+        frames = np.array([
+            [[800, 800, 100], [100, 120, 120]],
+            [[800, 800, 10], [10, 20, 20]],
+            [[800, 800, 200], [200, 400, 400]],
+            [[800, 800, 2], [3, 4, np.nan]],
         ], dtype=np.float32)
+        mask = np.array([[True, True, False], [False, False, False]])
+        inpainted = frames.copy()
+        inpainted[:, 0, :2] = [[124, 96], [80, 20.5], [np.nan, -500], [np.inf, 4.1]]
         with patch("cv2.inpaint", side_effect=list(inpainted)):
             actual = _reconstruct_background(frames, mask)
 
-        np.testing.assert_array_equal(actual, [
-            [[100.0, 2.0], [3.0, 4.0]],
-            [[30.0, 20.0], [30.0, 40.0]],
-            [[300.0, 200.0], [300.0, 400.0]],
-        ])
+        expected = frames.copy()
+        expected[:, 0, :2] = [[124, 96], [20, 20.5], [300, 200], [3, 4.1]]
+        expected[3, 1, 2] = 3
+        np.testing.assert_array_equal(actual.frequency_hz, expected)
+        np.testing.assert_array_equal(actual.repaired_frames, [False, True, True, True])
 
     def test_velocity_estimator_uses_summary_only_frequency_intermediates(
         self,

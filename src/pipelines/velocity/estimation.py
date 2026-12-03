@@ -40,6 +40,7 @@ FREQUENCY_BANDS_METHOD = "frequency_bands"
 FREQUENCY_BAND_LF_PATH = f"/{HD_BAND_LF_PATH}"
 FREQUENCY_BAND_HF_PATH = f"/{HD_BAND_HF_PATH}"
 INPAINTING_RADIUS = 5
+_BACKGROUND_RANGE_TOLERANCE_FRACTION = 0.05
 _MIN_PARALLEL_INPAINT_PIXELS = 512_000
 _MAX_INPAINT_WORKERS = 4
 
@@ -88,11 +89,17 @@ class VelocityEstimatorChunk:
 
 
 @dataclass(frozen=True, slots=True)
+class _BackgroundReconstruction:
+    frequency_hz: np.ndarray
+    repaired_frames: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
 class _PreparedVelocityWorkflow:
     """Method-specific operations and the prepared region used by LF diagnostics."""
 
     neighborhood_mask: np.ndarray
-    reconstruct_background: Callable[[np.ndarray], np.ndarray]
+    reconstruct_background: Callable[[np.ndarray], _BackgroundReconstruction]
     remove_background: Callable[[np.ndarray, np.ndarray], np.ndarray]
     convert_velocity: Callable[[np.ndarray, float, float], np.ndarray]
     correction_provenance: Mapping[str, object]
@@ -565,16 +572,18 @@ def estimate_retinal_velocity(
     )
 
     diagnostic_counts: Counter[str] = Counter()
+    repaired_frames = np.zeros(frame_count, dtype=bool)
     estimation_started = perf_counter()
     chunks = iter_velocity_estimator_chunks(
         inputs, vessel_mask=artery | vein, neighborhood_mask=workflow.neighborhood_mask,
     )
     for chunk in chunks:
         frequency_hz = chunk.rms_frequency
-        background_hz = workflow.reconstruct_background(frequency_hz)
-        corrected_hz = workflow.remove_background(frequency_hz, background_hz)
+        background = workflow.reconstruct_background(frequency_hz)
+        corrected_hz = workflow.remove_background(frequency_hz, background.frequency_hz)
         velocity = workflow.convert_velocity(corrected_hz, laser_wavelength, numerical_aperture)
-        accumulator.update(chunk, background_hz, corrected_hz, velocity)
+        accumulator.update(chunk, background.frequency_hz, corrected_hz, velocity)
+        repaired_frames[chunk.frame_slice] = background.repaired_frames
         diagnostic_counts.update(chunk.diagnostic_counts)
 
         if chunk.chunk_index == chunk.chunk_count or chunk.chunk_index % 10 == 0:
@@ -587,6 +596,13 @@ def estimate_retinal_velocity(
         f"pipeline=velocity variant=shared stage=estimation "
         f"duration={perf_counter() - estimation_started:.3f}s"
     )
+    repaired_indices = np.flatnonzero(repaired_frames)
+    if repaired_indices.size:
+        indices = ", ".join(map(str, repaired_indices))
+        Logger.log_debug(
+            f"{inputs.method}: repaired background reconstruction in "
+            f"{repaired_indices.size}/{frame_count} frames (zero-based indices {indices})."
+        )
 
     provenance = _build_velocity_provenance(
         inputs,
@@ -781,33 +797,51 @@ def _band_quality_counts_for_chunk(
 def _reconstruct_background(
     frames: np.ndarray,
     mask: np.ndarray,
-) -> np.ndarray:
-    """Reconstruct masked background pixels and bound unstable results per frame."""
+) -> _BackgroundReconstruction:
+    """Reconstruct the background and record frames with repaired pixels."""
     source = np.asarray(frames, dtype=np.float32)
     mask = np.asarray(mask, dtype=bool)
     if source.ndim != 3 or mask.shape != source.shape[1:]:
         raise ValueError("Inpainting requires (frame, y, x) data and a matching 2-D mask.")
     if not np.any(mask) or source.shape[0] == 0:
-        return source.copy()
+        return _BackgroundReconstruction(source.copy(), np.zeros(source.shape[0], dtype=bool))
     if np.all(mask):
         raise ValueError("Background inpainting requires a finite unmasked pixel per frame.")
 
-    inpainted = _telea_inpaint_frames(source, mask)
-    square_safe_limit = np.float32(np.sqrt(np.finfo(np.float32).max))
-    valid_frames = np.all(np.isfinite(inpainted), axis=(-1, -2)) & np.all(
-        np.abs(inpainted) <= square_safe_limit,
-        axis=(-1, -2),
-    )
-    if np.all(valid_frames):
-        return inpainted
+    measured = np.isfinite(source)
+    measured[:, mask] = False
+    spatial_axes = (-1, -2)
+    lower = source.min(axis=spatial_axes, where=measured, initial=np.inf)
+    upper = source.max(axis=spatial_axes, where=measured, initial=-np.inf)
+    if not np.all(np.isfinite(lower)):
+        raise ValueError("Background inpainting requires a finite unmasked pixel per frame.")
 
-    output = inpainted.copy()
-    output[~valid_frames] = _bounded_inpaint_result(
-        inpainted[~valid_frames],
-        source[~valid_frames],
-        mask,
+    inpainted = _telea_inpaint_frames(source, mask)
+    filled = inpainted[:, mask]
+    scale = np.maximum(np.abs(lower), np.abs(upper)).astype(np.float64)
+    tolerance = _BACKGROUND_RANGE_TOLERANCE_FRACTION * scale
+    repair = ~np.isfinite(inpainted)
+    repair[:, mask] |= (filled < (lower - tolerance)[:, None]) | (
+        filled > (upper + tolerance)[:, None]
     )
-    return output
+    repaired_frames = np.any(repair, axis=spatial_axes)
+    if not np.any(repaired_frames):
+        return _BackgroundReconstruction(inpainted, repaired_frames)
+
+    fallback = np.mean(
+        source[repaired_frames],
+        where=measured[repaired_frames],
+        axis=spatial_axes,
+        dtype=np.float64,
+    ).astype(np.float32)
+    affected = inpainted[repaired_frames]
+    bounded = np.clip(
+        np.where(np.isfinite(affected), affected, fallback[:, None, None]),
+        lower[repaired_frames, None, None],
+        upper[repaired_frames, None, None],
+    )
+    inpainted[repaired_frames] = np.where(repair[repaired_frames], bounded, affected)
+    return _BackgroundReconstruction(inpainted, repaired_frames)
 
 
 def _telea_inpaint_frames(source: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -834,33 +868,6 @@ def _telea_inpaint_frames(source: np.ndarray, mask: np.ndarray) -> np.ndarray:
         with ThreadPoolExecutor(max_workers=workers) as executor:
             return np.stack(list(executor.map(inpaint_frame, source)))
     return np.stack([inpaint_frame(frame) for frame in source])
-
-
-def _bounded_inpaint_result(
-    inpainted: np.ndarray,
-    source: np.ndarray,
-    mask: np.ndarray,
-) -> np.ndarray:
-    """Keep each inpainted frame within its finite background range."""
-    background = np.asarray(source, dtype=np.float32)[:, ~np.asarray(mask, dtype=bool)]
-    finite = np.isfinite(background)
-    if background.shape[1] == 0 or np.any(~np.any(finite, axis=1)):
-        raise ValueError("Background inpainting requires a finite unmasked pixel per frame.")
-
-    finite_background = np.where(finite, background, np.nan)
-    lower = np.nanmin(finite_background, axis=1)
-    upper = np.nanmax(finite_background, axis=1)
-    fallback = np.nanmean(finite_background, axis=1, dtype=np.float32)
-    bounded = np.where(
-        np.isfinite(inpainted),
-        inpainted,
-        fallback[:, None, None],
-    )
-    return np.clip(
-        bounded,
-        lower[:, None, None],
-        upper[:, None, None],
-    ).astype(np.float32, copy=False)
 
 
 def _signed_rms_difference(

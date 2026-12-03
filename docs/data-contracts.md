@@ -164,8 +164,15 @@ publish velocity products. The two velocity estimators use different inputs:
   negative inputs are clamped only in the estimator.
 
 Both use the shared local-background difference and conversion to **physical
-velocity in mm/s**. Systole detection uses Doppler moments velocity for both
-workflows. A band-ratio-only run uses M0 and M2 for timing when available.
+velocity in mm/s**. A debug log entry lists the zero-based indices of frames
+where Telea produced a non-finite background pixel or a filled pixel beyond
+the measured background range plus a tolerance. The range uses finite
+unmasked pixels from that frame, with 5% of its largest absolute value added
+as tolerance at each end. Repaired frames remain in the velocity summaries
+and timing analysis.
+
+Systole detection uses Doppler moments velocity for both workflows. A
+band-ratio-only run uses M0 and M2 for timing when available.
 If Doppler moments cannot provide detected boundaries, velocity analysis uses
 one full-record fallback cycle. Each workflow uses its own velocity signals
 for downstream analyses and writes to `/ProcessingMoments` or

@@ -20,6 +20,7 @@ from input_output.schema.eyeflow_output import processing_path
 from input_output.schema.holodoppler import HD_BAND_HF_PATH, HD_BAND_LF_PATH
 from pipeline_engine.execution.runtime import run_pipelines_to_output
 from pipelines import load_pipeline_catalog
+from pipelines.velocity import estimation
 from pipelines.velocity.models import (
     RetinalVelocityData,
     RetinalVelocityMaps,
@@ -89,7 +90,7 @@ class RetinalVelocityTests(unittest.TestCase):
     ("both", True, True),
 ])
 def test_band_ratio_uses_moments_beat_timing(
-    tmp_path, inline_output_service, selection, has_moments, invalid_bands,
+    tmp_path, inline_output_service, monkeypatch, selection, has_moments, invalid_bands,
 ):
     hd_path, dv_path = tmp_path / "HD.h5", tmp_path / "DV.h5"
     frames = np.arange(360)
@@ -100,8 +101,20 @@ def test_band_ratio_uses_moments_beat_timing(
     pulse = np.exp(-0.5 * ((frames[:, None] - centers) / 5) ** 2).sum(axis=1)
     band_high = 2 * volume
     band_high[:, artery] = (3 + np.roll(pulse, 15))[:, None]
+    band_high[[48, 113], 0, 0] = 2.5
     if invalid_bands:
         band_high[0, 0, 0] = np.nan
+
+    telea_inpaint = estimation._telea_inpaint_frames
+
+    def inpaint_with_outlier(source, mask):
+        result = telea_inpaint(source, mask)
+        result[source[:, 0, 0] == 2.5, 8, 10] = 2000.0
+        return result
+
+    monkeypatch.setattr(estimation, "_telea_inpaint_frames", inpaint_with_outlier)
+    debug_messages = []
+    monkeypatch.setattr(estimation.Logger, "log_debug", debug_messages.append)
     with h5py.File(hd_path, "w") as hd:
         hd["HD_parameters"] = json.dumps({
             "sampling_freq": 100, "batch_stride": 1, "pixel_pitch": [20e-6, 20e-6],
@@ -139,6 +152,14 @@ def test_band_ratio_uses_moments_beat_timing(
 
         boundaries = output[processing_path(index_path, "ProcessingBandRatio")]
         durations = output[processing_path(duration_path, "ProcessingBandRatio")]
+        assert "ProcessingBandRatio/Velocity/QC/BackgroundRepairedFrames/value" not in output
+        repair_messages = [
+            msg for msg in debug_messages if "repaired background reconstruction" in msg
+        ]
+        assert repair_messages == [
+            "frequency_bands: repaired background reconstruction in 2/360 frames "
+            "(zero-based indices 48, 113)."
+        ]
         assert boundaries.attrs["cardiac_cycle_detection_method"] == "doppler_moments"
         expected_source = "artery" if has_moments else "none"
         assert boundaries.attrs["cardiac_cycle_detection_source"] == expected_source
