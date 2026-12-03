@@ -23,13 +23,16 @@ from calculations.temporal_reference import compute_mean_reference
 from input_output.readers.frame_sequences import FrameSequence
 from input_output.runs.layout import HoloRunLayout
 from input_output.output_manager import OutputManager, OutputType
-from input_output.readers.h5 import RawH5SourceReader
+from input_output.readers.h5 import PipelineInputSource, RawH5SourceReader
 from input_output.schema import HolodopplerSource
 from input_output.writers.magnitude_avi import write_magnitude_avi
-from pipeline_engine import PipelineDescriptor
+from pipeline_engine import PipelineDescriptor, PipelineInputs
 from pipeline_engine.data.storage import ProductStorage
 from pipeline_engine.output.output_model import OutputModel
-from pipeline_engine.execution.invocation import _run_pipeline_descriptor
+from pipeline_engine.execution.invocation import (
+    InvocationEnvironment, PipelineInvocation, _run_pipeline_descriptor,
+)
+from pipeline_engine.execution.protocol import InvocationSettings
 from data_manager import DataManager
 from pipelines.displacement_map import registration
 from pipelines.displacement_map.logging import logged_stage
@@ -345,22 +348,34 @@ class DisplacementMapRunnerTests(unittest.TestCase):
             ):
                 output_h5 = OutputModel(product_storage, output_h5_path)
                 accepted = {}
+                pipeline_name = "displacement_map"
+                invocation = PipelineInvocation(
+                    environment=InvocationEnvironment(
+                        inputs=PipelineInputs(
+                            hd=PipelineInputSource(RawH5SourceReader(h5file=hd, label="HD"), {}),
+                            dv=PipelineInputSource(RawH5SourceReader(h5file=dv, label="DV"), {}),
+                        ),
+                        settings=InvocationSettings(
+                            configs={}, pipeline_options={}, pipeline_order=(pipeline_name,),
+                            pipeline_targets=(pipeline_name,),
+                            run_settings=UserSettings(values={"band_ratio_frequency_scale_hz": 1}),
+                        ),
+                        work_h5=output_h5,
+                    ),
+                    output_manager=manager,
+                    variables={},
+                    on_product_commit=lambda stage, name, handle: accepted.update({name: handle}),
+                )
                 expected = self.assertRaisesRegex(RuntimeError, "synthetic encoding failure") if fail_video else nullcontext()
                 with expected:
                     outcome = _run_pipeline_descriptor(
-                        PipelineDescriptor("displacement_map", "displacement_map", True,
-                            pipeline_factory=lambda: SimpleNamespace(name="displacement_map", run=run_displacement_map)),
-                        work_h5=output_h5,
-                        output_h5_path=output_h5_path,
-                        on_product_commit=lambda stage, name, handle: accepted.update({name: handle}),
-                        holodoppler_h5=hd,
-                        dopplerview_h5=dv,
-                        output_manager=manager,
-                        holodoppler_config=None, dopplerview_config=None,
-                        variables={}, pipeline_options={}, pipeline_order=("displacement_map",),
-                        pipeline_targets=("displacement_map",), velocity_estimation_method=None,
-                        execution_variant=None, settings=UserSettings(values={'band_ratio_frequency_scale_hz': 1}),
-                        on_pipeline_success=None, on_progress=None,
+                        PipelineDescriptor(
+                            pipeline_name, pipeline_name, True,
+                            pipeline_factory=lambda: SimpleNamespace(
+                                name=pipeline_name, run=run_displacement_map,
+                            ),
+                        ),
+                        invocation,
                     )
                 if not fail_video:
                     self.assertEqual("partial" if fail_vessel else "succeeded", outcome.status)

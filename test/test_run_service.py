@@ -31,7 +31,9 @@ from app_settings import (  # noqa: E402
 from input_output.archives import extracted_zip_tree  # noqa: E402
 from input_output.output_manager import OutputType  # noqa: E402
 from input_output.writers.h5 import open_h5 as real_open_h5  # noqa: E402
-from pipeline_engine import ExecutionVariant, PipelineDescriptor, PipelineOption, ProcessPipeline
+from pipeline_engine import (
+    ExecutionVariant, PipelineDescriptor, PipelineOption, ProcessPipeline, ProcessResult,
+)
 from pipeline_engine.execution.run_service import (  # noqa: E402
     RunResult,
     execute_run,
@@ -88,14 +90,14 @@ class _VariantProducer(ProcessPipeline):
                     state={"variant_value": 1},
                     output_namespace="ProcessingMoments",
                     artifact_namespace="primary",
-                    provenance={"method": "primary"},
+                    provenance={"method": "primary", "velocity_estimation_method": "doppler_moments"},
                 ),
                 ExecutionVariant(
                     name="alternate",
                     state={"variant_value": 2},
                     output_namespace="ProcessingBandRatio",
                     artifact_namespace="alternate",
-                    provenance={"method": "alternate"},
+                    provenance={"method": "alternate", "velocity_estimation_method": "frequency_bands"},
                 ),
             ]
         )
@@ -348,17 +350,43 @@ class RunServiceTests(unittest.TestCase):
                     name="variant_report", run=report, source_path=__file__,
                 ),
             )
+            legacy_result = ProcessResult({"Report/preferred_variant/value": 1})
+
+            def read_preferred_variant(ctx):
+                self.assertEqual("primary", ctx.execution_variant.name)
+                self.assertEqual("doppler_moments", ctx.velocity_estimation_method)
+                self.assertEqual(1, ctx.state["variant_value"])
+                self.assertIsNone(ctx.output.h5.processing_root)
+                self.assertIsNone(ctx.output.manager.artifact_folder)
+                return legacy_result
+
+            # This independent consumer runs after the numerical pipelines.
+            shared_pipeline = PipelineDescriptor(
+                name="shared_consumer", description="shared consumer", available=True,
+                wait_for_artifacts=True,
+                pipeline_factory=lambda: SimpleNamespace(
+                    name="shared_consumer", run=read_preferred_variant, source_path=__file__,
+                ),
+            )
             spec = resolve_run_spec(
                 input_paths=[holo],
-                target_names=["variant_consumer", "variant_report"],
-                pipelines=[producer, consumer, report_pipeline],
-             settings=UserSettings(values={}))
-
-            result = execute_run(spec)
+                target_names=["variant_consumer", "variant_report", "shared_consumer"],
+                pipelines=[producer, consumer, report_pipeline, shared_pipeline],
+                settings=UserSettings(values={}),
+            )
+            messages = []
+            with patch.object(Logger, "_current", Logger(on_log=messages.append)):
+                result = execute_run(spec)
 
             self.assertTrue(result.succeeded, result.failures)
+            self.assertEqual(str(result.outputs[0]), legacy_result.output_h5_path)
+            for stage in ("invocation", "output_serialization"):
+                for event in ("START", "END"):
+                    prefix = f"[PERF] {event} pipeline=shared_consumer variant=primary stage={stage} "
+                    self.assertTrue(any(message.startswith(prefix) for message in messages))
             with h5py.File(result.outputs[0], "r") as output:
                 self.assertEqual(1, output["Report/complete"][()])
+                self.assertEqual(1, output["Report/preferred_variant/value"][()])
                 self.assertEqual(1, output["ProcessingMoments/VariantValue/value"][()])
                 self.assertEqual(2, output["ProcessingBandRatio/VariantValue/value"][()])
                 self.assertEqual(
