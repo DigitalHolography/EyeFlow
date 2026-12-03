@@ -12,20 +12,9 @@ from app_settings import UserSettings
 from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
     SuspectedMissedBeatGap,
 )
-from calculations.topology import OpticDisc
 from input_output.output_manager import OutputManager
 from input_output.runs.layout import HoloRunLayout
-from input_output.schema import (
-    DopplerViewMetadata,
-    EyeFlowOutputPaths,
-    HolodopplerMetadata,
-    HolodopplerTiming,
-    ImageMaps,
-    PixelPitch,
-    RetinalSegmentation,
-    RetinalSourceData,
-    VesselMasks,
-)
+from input_output.schema import EyeFlowOutputPaths
 from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH, DV_VEIN_MASK_PATH
 from input_output.schema.eyeflow_output import processing_path
 from input_output.schema.holodoppler import HD_BAND_HF_PATH, HD_BAND_LF_PATH
@@ -69,8 +58,6 @@ class RetinalVelocityTests(unittest.TestCase):
         np.testing.assert_array_equal(result.continuous("artery"), np.arange(6) + 10.0)
         self.assertIs(result.cardiac_cycle, cycle)
 
-
-
     def test_missed_beat_gap_is_recorded_as_a_warning(self):
         gap = SuspectedMissedBeatGap(
             start_index=100,
@@ -95,13 +82,14 @@ class RetinalVelocityTests(unittest.TestCase):
         self.assertIn("retained", message)
 
 
-@pytest.mark.parametrize(("selection", "has_moments"), [
-    ("both", True),
-    ("bandratio", True),
-    ("bandratio", False),
+@pytest.mark.parametrize(("selection", "has_moments", "invalid_bands"), [
+    ("both", True, False),
+    ("bandratio", True, False),
+    ("bandratio", False, False),
+    ("both", True, True),
 ])
 def test_band_ratio_uses_moments_beat_timing(
-    tmp_path, inline_output_service, selection, has_moments,
+    tmp_path, inline_output_service, selection, has_moments, invalid_bands,
 ):
     hd_path, dv_path = tmp_path / "HD.h5", tmp_path / "DV.h5"
     frames = np.arange(360)
@@ -112,6 +100,8 @@ def test_band_ratio_uses_moments_beat_timing(
     pulse = np.exp(-0.5 * ((frames[:, None] - centers) / 5) ** 2).sum(axis=1)
     band_high = 2 * volume
     band_high[:, artery] = (3 + np.roll(pulse, 15))[:, None]
+    if invalid_bands:
+        band_high[0, 0, 0] = np.nan
     with h5py.File(hd_path, "w") as hd:
         hd["HD_parameters"] = json.dumps({
             "sampling_freq": 100, "batch_stride": 1, "pixel_pitch": [20e-6, 20e-6],
@@ -140,6 +130,13 @@ def test_band_ratio_uses_moments_beat_timing(
     index_path = schema.cardiac_cycle.systolic_peak_frame_indices
     duration_path = schema.cardiac_cycle.systolic_cycle_duration_seconds
     with h5py.File(output_path) as output:
+        if invalid_bands:
+            failures = json.loads(output.attrs["execution_variant_failures"])
+            assert "non-finite values" in failures["frequency_bands"]
+            assert "ProcessingBandRatio" not in output
+            np.testing.assert_allclose(output[index_path][()], centers - 5, rtol=0, atol=1)
+            return
+
         boundaries = output[processing_path(index_path, "ProcessingBandRatio")]
         durations = output[processing_path(duration_path, "ProcessingBandRatio")]
         assert boundaries.attrs["cardiac_cycle_detection_method"] == "doppler_moments"
@@ -203,25 +200,6 @@ def _vessel_signals(velocity: np.ndarray) -> VesselVelocitySignals:
         frms=values,
         frms_background=values,
         delta_frms=values,
-    )
-
-
-def _source_data() -> RetinalSourceData:
-    moment0 = np.ones((6, 3, 3), dtype=np.float32)
-    return RetinalSourceData(
-        image_maps=ImageMaps(moment0, np.full_like(moment0, 2.0)),
-        segmentation=RetinalSegmentation(
-            VesselMasks(
-                np.ones((3, 3), dtype=bool),
-                np.ones((3, 3), dtype=bool),
-            ),
-            OpticDisc(np.zeros((3, 3), dtype=bool), (1.0, 1.0), None, None),
-        ),
-        holodoppler=HolodopplerMetadata(
-            HolodopplerTiming(50.0, 1.0),
-            PixelPitch(20e-6, 20e-6),
-        ),
-        doppler_view=DopplerViewMetadata(1, False),
     )
 
 

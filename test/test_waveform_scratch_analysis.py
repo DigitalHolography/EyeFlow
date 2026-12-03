@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from input_output.schema import EyeFlowOutputPaths, ImageMaps
 from pipeline_engine.data.scratch import RunArrayStorage
 from pipelines.velocity.estimation import (
-    _bounded_inpaint_result,
-    _inpaint_frame_batch,
+    _reconstruct_background,
     _signed_rms_difference,
+    _telea_inpaint_frames,
     estimate_retinal_velocity,
 )
 from pipelines.velocity.models import (
@@ -29,31 +31,6 @@ from pipelines.velocity_analysis.outputs.continuous import pack_continuous_veloc
 
 
 class ChunkedAnalysisAndSchemaTests(unittest.TestCase):
-    def test_inpaint_result_is_finite_and_bounded_by_each_frame_background(self) -> None:
-        source = np.asarray(
-            [
-                [[1.0, 2.0], [3.0, 4.0]],
-                [[10.0, 20.0], [30.0, 40.0]],
-            ],
-            dtype=np.float32,
-        )
-        mask = np.asarray([[True, False], [False, False]])
-        unstable = np.asarray(
-            [
-                [[np.inf, -100.0], [3.0, 100.0]],
-                [[np.nan, -100.0], [30.0, 100.0]],
-            ],
-            dtype=np.float32,
-        )
-
-        actual = _bounded_inpaint_result(unstable, source, mask)
-
-        self.assertTrue(np.all(np.isfinite(actual)))
-        self.assertGreaterEqual(float(actual[0].min()), 2.0)
-        self.assertLessEqual(float(actual[0].max()), 4.0)
-        self.assertGreaterEqual(float(actual[1].min()), 20.0)
-        self.assertLessEqual(float(actual[1].max()), 40.0)
-
     def test_signed_rms_difference_avoids_float32_square_overflow(self) -> None:
         foreground = np.asarray([3.0e20], dtype=np.float32)
         background = np.asarray([1.0e20], dtype=np.float32)
@@ -83,33 +60,27 @@ class ChunkedAnalysisAndSchemaTests(unittest.TestCase):
         with patch("pipelines.velocity.estimation.cpu_count", return_value=4), patch(
             "pipelines.velocity.estimation.cap_parallel_jobs", return_value=4,
         ):
-            actual = _inpaint_frame_batch(frames, mask)
+            actual = _telea_inpaint_frames(frames, mask)
 
         np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
 
-    def test_inpaint_fallback_only_bounds_invalid_frames(self) -> None:
-        frames = np.asarray(
-            [
-                [[1.0, 2.0], [3.0, 4.0]],
-                [[10.0, 20.0], [30.0, 40.0]],
-            ],
-            dtype=np.float32,
-        )
+    def test_inpaint_fallback_bounds_only_unstable_frames_using_their_own_background(self):
+        frames = np.arange(1, 5, dtype=np.float32).reshape(1, 2, 2)
+        frames = frames * np.array([1, 10, 100], dtype=np.float32)[:, None, None]
         mask = np.asarray([[True, False], [False, False]])
-        inpainted = np.asarray(
-            [
-                [[100.0, 2.0], [3.0, 4.0]],
-                [[np.inf, 20.0], [30.0, 40.0]],
-            ],
-            dtype=np.float32,
-        )
+        inpainted = np.array([
+            [[100.0, 2.0], [3.0, 4.0]],
+            [[np.inf, -100.0], [30.0, 500.0]],
+            [[np.nan, -100.0], [300.0, 500.0]],
+        ], dtype=np.float32)
         with patch("cv2.inpaint", side_effect=list(inpainted)):
-            actual = _inpaint_frame_batch(frames, mask)
+            actual = _reconstruct_background(frames, mask)
 
-        np.testing.assert_array_equal(actual[0], inpainted[0])
-        self.assertTrue(np.all(np.isfinite(actual[1])))
-        self.assertGreaterEqual(float(actual[1].min()), 20.0)
-        self.assertLessEqual(float(actual[1].max()), 40.0)
+        np.testing.assert_array_equal(actual, [
+            [[100.0, 2.0], [3.0, 4.0]],
+            [[30.0, 20.0], [30.0, 40.0]],
+            [[300.0, 200.0], [300.0, 400.0]],
+        ])
 
     def test_velocity_estimator_uses_summary_only_frequency_intermediates(
         self,
@@ -215,44 +186,6 @@ class ChunkedAnalysisAndSchemaTests(unittest.TestCase):
         ):
             self.assertTrue(np.all(np.isnan(values)))
 
-    def test_velocity_estimator_is_independent_of_frame_chunk_size(self) -> None:
-        rng = np.random.default_rng(10)
-        shape = (17, 20, 18)
-        moment0 = (0.5 + 2.0 * rng.random(shape)).astype(np.float32)
-        frequency = (
-            np.linspace(2.0e5, 8.0e5, shape[0], dtype=np.float32)[:, None, None]
-            * (0.8 + 0.4 * rng.random(shape, dtype=np.float32))
-        )
-        moment2 = (
-            np.mean(moment0, axis=(-1, -2), keepdims=True, dtype=np.float32)
-            * np.square(frequency)
-        ).astype(np.float32)
-        artery = np.zeros(shape[1:], dtype=bool)
-        vein = np.zeros_like(artery)
-        artery[6:9, 5:8] = True
-        vein[12:15, 11:14] = True
-        optic_disc_center = (9.0, 10.0)
-
-        results = []
-        for chunk_size in (1, 2, 7, 32):
-            with patch(
-                "pipelines.velocity.estimation.SCRATCH_FRAME_CHUNK_SIZE",
-                chunk_size,
-            ):
-                result = estimate_retinal_velocity(
-                    image_maps=ImageMaps(moment0=moment0, moment2=moment2),
-                    artery_mask=artery,
-                    vein_mask=vein,
-                    optic_disc_center=optic_disc_center,
-                    local_background_dist=2,
-                )
-                results.append(_retinal_velocity_data_arrays(result))
-
-        expected = results[0]
-        for actual in results[1:]:
-            for key in expected:
-                np.testing.assert_array_equal(actual[key], expected[key])
-
     def test_active_schema_has_no_published_velocity_video_or_analysis_group(self) -> None:
         schema = EyeFlowOutputPaths.active()
         self.assertEqual("eyeflow_v2", schema.name)
@@ -357,25 +290,32 @@ def _typed_velocity() -> RetinalVelocity:
     )
 
 
-def _retinal_velocity_data_arrays(result) -> dict[str, np.ndarray]:
-    values = {
-        "velocity": result.maps.velocity,
-        "moment0_average": result.maps.moment0_average,
-        "velocity_average_masked": result.maps.velocity_average_masked,
-        "frms_average": result.maps.frms_average,
-        "frms_background_average": result.maps.frms_background_average,
-        "delta_frms_average": result.maps.delta_frms_average,
-        "artery_velocity": result.artery.velocity,
-        "vein_velocity": result.vein.velocity,
-        "artery_frms": result.artery.frms,
-        "vein_frms": result.vein.frms,
-        "artery_frms_background": result.artery.frms_background,
-        "vein_frms_background": result.vein.frms_background,
-        "vessel_frms_background": result.vessel_frms_background,
-        "artery_delta_frms": result.artery.delta_frms,
-        "vein_delta_frms": result.vein.delta_frms,
-    }
-    return {name: np.asarray(value).copy() for name, value in values.items()}
+@pytest.mark.parametrize("method", ["doppler_moments", "frequency_bands"])
+def test_velocity_estimator_is_independent_of_frame_chunk_size(monkeypatch, method):
+    rng = np.random.default_rng(42)
+    shape = (9, 14, 12)
+    power = (0.5 + rng.random(shape)).astype(np.float32)
+    ratio = (0.5 + 3.0 * rng.random(shape)).astype(np.float32)
+    images = ImageMaps(moment0=power, moment2=1e10 * ratio**2, band_lf=power, band_hf=power * ratio)
+    artery = np.zeros(shape[1:], dtype=bool)
+    vein = np.zeros_like(artery)
+    artery[5:7, 4:6] = True
+    vein[8:10, 7:9] = True
+    options = dict(
+        image_maps=images,
+        velocity_estimation_method=method,
+        artery_mask=artery,
+        vein_mask=vein,
+        optic_disc_center=(5.5, 6.5),
+        local_background_dist=1,
+    )
+    chunk_size = "pipelines.velocity.estimation.SCRATCH_FRAME_CHUNK_SIZE"
+    monkeypatch.setattr(chunk_size, shape[0])
+    whole = estimate_retinal_velocity(**options)
+    monkeypatch.setattr(chunk_size, 4)
+    chunked = estimate_retinal_velocity(**options)
+
+    np.testing.assert_equal(asdict(chunked), asdict(whole))
 
 
 if __name__ == "__main__":

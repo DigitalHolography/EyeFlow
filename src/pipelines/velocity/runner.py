@@ -62,10 +62,34 @@ def _inputs(ctx):
 def _estimates(ctx):
     sources, initial_failures, reference_shape = ctx.dag.require("inputs")
     failures = dict(initial_failures)
-    estimates = {
-        method: _estimate_available(ctx, source, reference_shape, failures)
-        for method, source in sources.items()
-    }
+    estimates = {}
+    for method, source in sources.items():
+        try:
+            if _source_shape(source) != reference_shape:
+                raise ValueError("Both workflows must share (frame, y, x) dimensions.")
+
+            segmentation = source.segmentation
+            vessels = segmentation.vessels
+            retain_video = (
+                method in ctx.velocity_workflows and ctx.pipeline_scheduled("velocity_analysis")
+            )
+            scratch = ctx.runtime.scratch
+            allocator = scratch.empty_float32 if retain_video and scratch is not None else None
+            estimates[method] = estimate_retinal_velocity(
+                image_maps=source.image_maps,
+                velocity_estimation_method=method,
+                band_ratio_frequency_scale_hz=source.band_ratio_frequency_scale_hz,
+                artery_mask=vessels.artery,
+                vein_mask=vessels.vein,
+                background_mask=vessels.velocity_background,
+                optic_disc_center=segmentation.optic_disc.center,
+                local_background_dist=source.doppler_view.local_background_dist,
+                retain_velocity_video=retain_video,
+                velocity_video_allocator=allocator,
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate a failed scientific workflow
+            failures[method] = str(exc)
+            Logger.log_warning(f"Skipping {method}: {exc}")
     ctx.dag.handoff("estimates", (estimates, failures))
 
 
@@ -204,41 +228,6 @@ def _source_shape(source):
     return tuple(reference.shape)
 
 
-def _estimate_available(ctx, source, reference_shape, failures):
-    try:
-        if _source_shape(source) != reference_shape:
-            raise ValueError("Both workflows must share (frame, y, x) dimensions.")
-        return _estimate(ctx, source)
-    except Exception as exc:  # noqa: BLE001 - isolate a failed scientific workflow
-        failures[source.velocity_estimation_method] = str(exc)
-        Logger.log_warning(f"Skipping {source.velocity_estimation_method}: {exc}")
-        return None
-
-
-def _estimate(ctx, source):
-    images = source.image_maps
-    segmentation = source.segmentation
-    retain_velocity_map = (
-        source.velocity_estimation_method in ctx.velocity_workflows
-        and _pipeline_scheduled(ctx, "velocity_analysis")
-    )
-    scratch = getattr(getattr(ctx, "runtime", None), "scratch", None)
-    return estimate_retinal_velocity(
-        image_maps=images,
-        velocity_estimation_method=source.velocity_estimation_method,
-        band_ratio_frequency_scale_hz=source.band_ratio_frequency_scale_hz,
-        artery_mask=segmentation.vessels.artery,
-        vein_mask=segmentation.vessels.vein,
-        background_mask=segmentation.vessels.velocity_background,
-        optic_disc_center=segmentation.optic_disc.center,
-        local_background_dist=source.doppler_view.local_background_dist,
-        retain_velocity_video=retain_velocity_map,
-        velocity_video_allocator=(
-            scratch.empty_float32 if retain_velocity_map and scratch is not None else None
-        ),
-    )
-
-
 def velocity(ctx) -> RetinalVelocity:
     """Return the canonical result produced by the DAG dependency."""
 
@@ -262,11 +251,6 @@ def cardiac_cycle_indexes(ctx) -> np.ndarray:
     """Return canonical zero-based frame indexes delimiting cardiac cycles."""
 
     return velocity(ctx).cycle_boundary_indexes
-
-
-def _pipeline_scheduled(ctx, name: str) -> bool:
-    predicate = getattr(ctx, "pipeline_scheduled", None)
-    return bool(callable(predicate) and predicate(name))
 
 
 def _log_cardiac_cycle_warnings(
