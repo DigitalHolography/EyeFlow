@@ -41,6 +41,19 @@ def _export_frequency_maps(
             label="background RMS frequency (kHz)",
         )
     )
+    reconstruction_mask = maps.background_reconstruction_mask
+    if reconstruction_mask is not None and np.any(reconstruction_mask & np.isfinite(f_bkg_avg)):
+        paths.append(
+            _image_map(
+                writer,
+                f_bkg_avg,
+                "f_bkg_reconstructed_map.png",
+                cmap="gray",
+                colorbar=True,
+                label="Reconstructed background (kHz)",
+                mask=reconstruction_mask,
+            )
+        )
     paths.extend(
         _heatmap_with_colorbar(
             writer,

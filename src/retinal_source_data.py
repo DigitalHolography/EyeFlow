@@ -119,9 +119,8 @@ class HolodopplerMetadata:
 
 @dataclass(frozen=True)
 class DopplerViewMetadata:
-    """DopplerView settings and alignment metadata used by EyeFlow."""
+    """DopplerView alignment metadata used by EyeFlow."""
 
-    local_background_dist: int
     spatial_axes_swapped_to_match_hd: bool
 
 

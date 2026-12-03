@@ -119,7 +119,6 @@ def load_retinal_source_data(
         ),
         holodoppler=metadata,
         doppler_view=DopplerViewMetadata(
-            local_background_dist=dv.local_background_dist(),
             spatial_axes_swapped_to_match_hd=artery_swapped,
         ),
         velocity_estimation_method=method,

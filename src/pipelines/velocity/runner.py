@@ -83,7 +83,6 @@ def _estimates(ctx):
                 vein_mask=vessels.vein,
                 background_mask=vessels.velocity_background,
                 optic_disc_center=segmentation.optic_disc.center,
-                local_background_dist=source.doppler_view.local_background_dist,
                 retain_velocity_video=retain_video,
                 velocity_video_allocator=allocator,
             )

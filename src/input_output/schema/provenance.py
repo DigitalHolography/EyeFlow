@@ -9,6 +9,8 @@ from input_output.readers.nodes import is_group
 INHERITED_PROVENANCE_KEYS_ATTR = "inherited_provenance_keys"
 PROCESSING_SUMMARY_KEYS = frozenset({
     "velocity_estimation_method", "velocity_inpainting_radius", "velocity_unit",
+    "velocity_background_mask_operation", "velocity_background_mask_radius_px",
+    "velocity_inpainting_working_peak",
 })
 _WORKFLOW_SOURCE_KEYS = {
     "ProcessingMoments": frozenset({"moment0_source_path", "moment2_source_path"}),

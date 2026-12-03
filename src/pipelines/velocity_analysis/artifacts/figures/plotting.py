@@ -113,9 +113,15 @@ def _image_map(
     cmap: str,
     colorbar: bool,
     label: str,
+    mask: np.ndarray | None = None,
 ) -> Path:
+    values = (
+        _finite_image(image)
+        if mask is None
+        else np.ma.masked_invalid(np.ma.array(image, mask=~mask))
+    )
     fig, ax = _plt().subplots(figsize=(4.0, 4.0))
-    im = ax.imshow(_finite_image(image), cmap=cmap)
+    im = ax.imshow(values, cmap=cmap)
     ax.axis("off")
     ax.set_aspect("equal")
     if colorbar:

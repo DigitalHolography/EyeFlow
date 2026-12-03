@@ -33,6 +33,7 @@ PULSE_PNG_SUFFIXES = (
     "v_vessel_graph.png",
     "f_bkg_map.png",
     "f_bkg_colorBar.png",
+    "f_bkg_reconstructed_map.png",
     "df_map_vessel.png",
     "df_colorBar_vessel.png",
     "df_map.png",

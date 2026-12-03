@@ -35,6 +35,7 @@ class RetinalVelocityMaps:
     frms_background_average: np.ndarray
     delta_frms_average: np.ndarray
     section_mask: np.ndarray
+    background_reconstruction_mask: np.ndarray | None = None
 
     @property
     def background_average(self) -> np.ndarray:

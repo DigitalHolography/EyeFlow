@@ -65,6 +65,8 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
     vessel_mask = np.zeros(shape, dtype=bool)
     vessel_mask[1, 1] = True
     vein_mask = np.zeros(shape, dtype=bool)
+    reconstruction_mask = vessel_mask.copy()
+    reconstruction_mask[0, 1] = True
     background_average = expected_mean[:, ::-1].copy()
     frequency_average = expected_mean[::-1].copy() * 1000
     velocity_values = np.ones(shape, dtype=np.float32)
@@ -83,6 +85,7 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
             velocity=None,
             velocity_average_masked=velocity_values,
             section_mask=np.ones(shape, dtype=bool),
+            background_reconstruction_mask=reconstruction_mask,
         ),
     )
     analysis = SimpleNamespace(source_data=SimpleNamespace(source=source), velocity=velocity, per_beat_result=None)
@@ -103,10 +106,15 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
         images[suffix] = image
         return tmp_path / suffix
 
+    def record_figure(writer, fig, suffix, **kwargs):
+        images[suffix] = fig.axes[0].images[0].get_array()
+        export._plt().close(fig)
+        return tmp_path / suffix
+
     monkeypatch.setattr(export.FigureArtifactWriter, "save_image", record_image)
+    monkeypatch.setattr(export.FigureArtifactWriter, "save_figure", record_figure)
     monkeypatch.setattr(export.FigureArtifactWriter, "save_figure_pair", record_overlay)
     monkeypatch.setattr(frequency_maps, "_heatmap_with_colorbar", lambda *a, **kw: [])
-    monkeypatch.setattr(frequency_maps, "_image_map", lambda *a, **kw: tmp_path / "frequency.png")
     monkeypatch.setattr(flow_maps, "_image_map", lambda *a, **kw: tmp_path / "flow.png")
     monkeypatch.setattr(flow_maps, "_colorbar", lambda *a, **kw: tmp_path / "colorbar.png")
     monkeypatch.setattr(flow_maps, "_histogram_plot", lambda *a: [])
@@ -131,6 +139,9 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
     assert np.ptp(images["v_map.png"][vessel_mask]) > 0
     for vessel in ("artery", "vein"):
         np.testing.assert_allclose(images[f"{vessel}_seg_map_bkg.png"], separate_background)
+    reconstructed = images["f_bkg_reconstructed_map.png"]
+    np.testing.assert_array_equal(np.ma.getmaskarray(reconstructed), ~reconstruction_mask)
+    np.testing.assert_allclose(reconstructed.compressed(), frequency_average[reconstruction_mask] / 1000)
 
 
 @pytest.mark.parametrize("scheduled", [False, True])

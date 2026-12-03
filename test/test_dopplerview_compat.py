@@ -139,7 +139,7 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
             np.ones((3, 2, 4), dtype=np.float32),
         )
 
-    def test_active_source_settings_are_loaded(self) -> None:
+    def test_profile_settings_use_hd_pixel_pitch_with_legacy_dv_config(self) -> None:
         artery = np.zeros((2, 4), dtype=bool)
         vein = ~artery
         with self._source_pair() as (hd_source, dv_source):
@@ -148,11 +148,8 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
                 self._write_segmentation(dv, artery, vein)
 
             source_data = self._load_sources(
-                hd_source,
-                dv_source,
-                dv_config={
-                    "VelocityEstimation": {"LocalBackgroundDist": 7},
-                },
+                hd_source, dv_source,
+                dv_config={"VelocityEstimation": {"LocalBackgroundDist": "legacy"}},
             )
 
         cross_section = source_data.profile_settings
@@ -163,7 +160,6 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
         )
         self.assertEqual(512.0, cross_section.working_memory_mb)
         self.assertEqual(0.95, cross_section.submask_size_percentile_kept)
-        self.assertEqual(7, source_data.source.doppler_view.local_background_dist)
 
     @staticmethod
     def _write_hd(path: Path) -> None:

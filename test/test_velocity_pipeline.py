@@ -15,7 +15,9 @@ from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
 from input_output.output_manager import OutputManager
 from input_output.runs.layout import HoloRunLayout
 from input_output.schema import EyeFlowOutputPaths
-from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH, DV_VEIN_MASK_PATH
+from input_output.schema.doppler_view import (
+    DV_ARTERY_MASK_PATH, DV_CONFIG_FILENAME, DV_VEIN_MASK_PATH,
+)
 from input_output.schema.eyeflow_output import processing_path
 from input_output.schema.holodoppler import HD_BAND_HF_PATH, HD_BAND_LF_PATH
 from pipeline_engine.execution.runtime import run_pipelines_to_output
@@ -92,27 +94,35 @@ class RetinalVelocityTests(unittest.TestCase):
 def test_band_ratio_uses_moments_beat_timing(
     tmp_path, inline_output_service, monkeypatch, selection, has_moments, invalid_bands,
 ):
-    hd_path, dv_path = tmp_path / "HD.h5", tmp_path / "DV.h5"
+    hd_path = tmp_path / "HD.h5"
+    dv_root = tmp_path / "DV"
+    dv_path = dv_root / "h5" / "DV.h5"
+    dv_path.parent.mkdir(parents=True)
+    config_dir = dv_root / "json"
+    config_dir.mkdir()
+    (config_dir / DV_CONFIG_FILENAME).write_text(
+        json.dumps({"VelocityEstimation": {"LocalBackgroundDist": 7}}), encoding="utf-8",
+    )
     frames = np.arange(360)
     volume = np.ones((frames.size, 16, 16), dtype=np.float32)
     artery = np.zeros(volume.shape[1:], dtype=bool)
-    artery[8, 10] = True
+    artery[6:11, 8:13] = True
     centers = np.arange(45, 340, 70)
     pulse = np.exp(-0.5 * ((frames[:, None] - centers) / 5) ** 2).sum(axis=1)
     band_high = 2 * volume
-    band_high[:, artery] = (3 + np.roll(pulse, 15))[:, None]
+    band_high[:, 8, 10] = 3 + np.roll(pulse, 15)
     band_high[[48, 113], 0, 0] = 2.5
     if invalid_bands:
         band_high[0, 0, 0] = np.nan
 
-    telea_inpaint = estimation._telea_inpaint_frames
+    telea_inpaint = estimation._telea_inpaint_at_working_scale
 
-    def inpaint_with_outlier(source, mask):
-        result = telea_inpaint(source, mask)
+    def inpaint_with_outlier(source, mask, measured_peak, working_peak):
+        result = telea_inpaint(source, mask, measured_peak, working_peak)
         result[source[:, 0, 0] == 2.5, 8, 10] = 2000.0
         return result
 
-    monkeypatch.setattr(estimation, "_telea_inpaint_frames", inpaint_with_outlier)
+    monkeypatch.setattr(estimation, "_telea_inpaint_at_working_scale", inpaint_with_outlier)
     debug_messages = []
     monkeypatch.setattr(estimation.Logger, "log_debug", debug_messages.append)
     with h5py.File(hd_path, "w") as hd:
@@ -152,6 +162,9 @@ def test_band_ratio_uses_moments_beat_timing(
 
         boundaries = output[processing_path(index_path, "ProcessingBandRatio")]
         durations = output[processing_path(duration_path, "ProcessingBandRatio")]
+        assert output["ProcessingBandRatio"].attrs["velocity_background_mask_operation"] == "erosion"
+        assert output["ProcessingBandRatio"].attrs["velocity_background_mask_radius_px"] == 2
+        assert output["ProcessingBandRatio"].attrs["velocity_inpainting_working_peak"] == 1000.0
         assert "ProcessingBandRatio/Velocity/QC/BackgroundRepairedFrames/value" not in output
         repair_messages = [
             msg for msg in debug_messages if "repaired background reconstruction" in msg
@@ -169,6 +182,10 @@ def test_band_ratio_uses_moments_beat_timing(
             np.testing.assert_array_equal(boundaries[()], [0, frames.size - 1])
         np.testing.assert_allclose(durations[()], np.diff(boundaries[()]) / 100)
         if selection == "both":
+            moments_attrs = output["ProcessingMoments"].attrs
+            assert moments_attrs["velocity_background_mask_operation"] == "dilation"
+            assert moments_attrs["velocity_background_mask_radius_px"] == 2
+            assert "velocity_inpainting_working_peak" not in moments_attrs
             np.testing.assert_array_equal(boundaries[()], output[index_path][()])
             np.testing.assert_array_equal(durations[()], output[duration_path][()])
         else:

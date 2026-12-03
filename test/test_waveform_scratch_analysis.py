@@ -300,8 +300,8 @@ def test_velocity_estimator_is_independent_of_frame_chunk_size(monkeypatch, meth
     images = ImageMaps(moment0=power, moment2=1e10 * ratio**2, band_lf=power, band_hf=power * ratio)
     artery = np.zeros(shape[1:], dtype=bool)
     vein = np.zeros_like(artery)
-    artery[5:7, 4:6] = True
-    vein[8:10, 7:9] = True
+    artery[4:7, 3:6] = True
+    vein[8:11, 7:10] = True
     options = dict(
         image_maps=images,
         velocity_estimation_method=method,

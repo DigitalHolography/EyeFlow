@@ -39,7 +39,9 @@ DOPPLER_MOMENTS_METHOD = "doppler_moments"
 FREQUENCY_BANDS_METHOD = "frequency_bands"
 FREQUENCY_BAND_LF_PATH = f"/{HD_BAND_LF_PATH}"
 FREQUENCY_BAND_HF_PATH = f"/{HD_BAND_HF_PATH}"
+DEFAULT_BACKGROUND_MASK_RADIUS_PX = 2
 INPAINTING_RADIUS = 5
+_BAND_TELEA_WORKING_PEAK = 1000.0
 _BACKGROUND_RANGE_TOLERANCE_FRACTION = 0.05
 _MIN_PARALLEL_INPAINT_PIXELS = 512_000
 _MAX_INPAINT_WORKERS = 4
@@ -96,9 +98,9 @@ class _BackgroundReconstruction:
 
 @dataclass(frozen=True, slots=True)
 class _PreparedVelocityWorkflow:
-    """Method-specific operations and the prepared region used by LF diagnostics."""
+    """Method-specific operations and the pixels selected for reconstruction."""
 
-    neighborhood_mask: np.ndarray
+    reconstruction_mask: np.ndarray
     reconstruct_background: Callable[[np.ndarray], _BackgroundReconstruction]
     remove_background: Callable[[np.ndarray, np.ndarray], np.ndarray]
     convert_velocity: Callable[[np.ndarray, float, float], np.ndarray]
@@ -203,6 +205,7 @@ class _VelocityResultAccumulator:
     def build_result(
         self,
         *,
+        background_reconstruction_mask: np.ndarray,
         provenance: Mapping[str, object],
     ) -> RetinalVelocityData:
         return RetinalVelocityData(
@@ -215,6 +218,7 @@ class _VelocityResultAccumulator:
                 frms_background_average=self._average("frms_background"),
                 delta_frms_average=self._average("delta_frms"),
                 section_mask=self.section_mask,
+                background_reconstruction_mask=background_reconstruction_mask,
             ),
             artery=self._vessel_signals("artery"),
             vein=self._vessel_signals("vein"),
@@ -492,29 +496,67 @@ def _prepare_velocity_workflow(
     raise TypeError(f"Unsupported velocity estimator inputs: {type(inputs).__name__}.")
 
 
-@_prepare_velocity_workflow.register(DopplerMomentsEstimatorInputs)
-@_prepare_velocity_workflow.register(FrequencyBandsEstimatorInputs)
-def _prepare_rms_workflow(
-    inputs: VelocityEstimatorInputs,
+@_prepare_velocity_workflow.register
+def _prepare_doppler_moments_workflow(
+    inputs: DopplerMomentsEstimatorInputs,
     *,
     background_exclusion_mask: np.ndarray,
     local_background_dist: int,
 ) -> _PreparedVelocityWorkflow:
-    inpaint_mask = _dilated_mask(
-        background_exclusion_mask,
-        _disk_footprint(int(local_background_dist)),
-    )
-    Logger.log("Velocity background inpainting uses OpenCV Telea.")
+    radius = int(local_background_dist)
+    mask = ndi.binary_dilation(background_exclusion_mask, structure=_disk_footprint(radius))
+    _log_telea_mask(mask, operation="dilation", radius=radius)
     return _PreparedVelocityWorkflow(
-        neighborhood_mask=~inpaint_mask,
-        reconstruct_background=partial(_reconstruct_background, mask=inpaint_mask),
+        reconstruction_mask=mask,
+        reconstruct_background=partial(_reconstruct_background, mask=mask),
+        remove_background=_signed_rms_difference,
+        convert_velocity=_doppler_frequency_to_velocity_mm_s,
+        correction_provenance=_telea_provenance(operation="dilation", radius=radius),
+    )
+
+
+@_prepare_velocity_workflow.register
+def _prepare_frequency_bands_workflow(
+    inputs: FrequencyBandsEstimatorInputs,
+    *,
+    background_exclusion_mask: np.ndarray,
+    local_background_dist: int,
+) -> _PreparedVelocityWorkflow:
+    radius = int(local_background_dist)
+    mask = ndi.binary_erosion(background_exclusion_mask, structure=_disk_footprint(radius))
+    if np.any(background_exclusion_mask) and not np.any(mask):
+        Logger.log_warning(
+            f"BandRatio background erosion at radius {radius} px left no pixels to inpaint."
+        )
+    _log_telea_mask(mask, operation="erosion", radius=radius)
+    return _PreparedVelocityWorkflow(
+        reconstruction_mask=mask,
+        reconstruct_background=partial(
+            _reconstruct_background, mask=mask, telea_working_peak=_BAND_TELEA_WORKING_PEAK,
+        ),
         remove_background=_signed_rms_difference,
         convert_velocity=_doppler_frequency_to_velocity_mm_s,
         correction_provenance={
-            "velocity_inpainting_method": "telea",
-            "velocity_inpainting_radius": INPAINTING_RADIUS,
+            **_telea_provenance(operation="erosion", radius=radius),
+            "velocity_inpainting_working_peak": _BAND_TELEA_WORKING_PEAK,
         },
     )
+
+
+def _log_telea_mask(mask: np.ndarray, *, operation: str, radius: int) -> None:
+    Logger.log(
+        f"Velocity background inpainting uses OpenCV Telea on {np.count_nonzero(mask)} pixels "
+        f"after {operation} at radius {radius} px."
+    )
+
+
+def _telea_provenance(*, operation: str, radius: int) -> dict[str, object]:
+    return {
+        "velocity_inpainting_method": "telea",
+        "velocity_inpainting_radius": INPAINTING_RADIUS,
+        "velocity_background_mask_operation": operation,
+        "velocity_background_mask_radius_px": radius,
+    }
 
 
 def estimate_retinal_velocity(
@@ -523,7 +565,7 @@ def estimate_retinal_velocity(
     artery_mask,
     vein_mask,
     optic_disc_center,
-    local_background_dist: int,
+    local_background_dist: int = DEFAULT_BACKGROUND_MASK_RADIUS_PX,
     velocity_estimation_method: str = DOPPLER_MOMENTS_METHOD,
     background_mask=None,
     section_inner_radius_frac: float = SECTION_INNER_RADIUS_FRAC,
@@ -575,7 +617,7 @@ def estimate_retinal_velocity(
     repaired_frames = np.zeros(frame_count, dtype=bool)
     estimation_started = perf_counter()
     chunks = iter_velocity_estimator_chunks(
-        inputs, vessel_mask=artery | vein, neighborhood_mask=workflow.neighborhood_mask,
+        inputs, vessel_mask=artery | vein, neighborhood_mask=~workflow.reconstruction_mask,
     )
     for chunk in chunks:
         frequency_hz = chunk.rms_frequency
@@ -611,7 +653,10 @@ def estimate_retinal_velocity(
         numerical_aperture=numerical_aperture,
     )
     provenance.update(workflow.correction_provenance)
-    return accumulator.build_result(provenance=provenance)
+    return accumulator.build_result(
+        background_reconstruction_mask=workflow.reconstruction_mask,
+        provenance=provenance,
+    )
 
 
 def _velocity_masks(artery_mask, vein_mask, background_mask, spatial_shape):
@@ -797,6 +842,8 @@ def _band_quality_counts_for_chunk(
 def _reconstruct_background(
     frames: np.ndarray,
     mask: np.ndarray,
+    *,
+    telea_working_peak: float | None = None,
 ) -> _BackgroundReconstruction:
     """Reconstruct the background and record frames with repaired pixels."""
     source = np.asarray(frames, dtype=np.float32)
@@ -816,10 +863,13 @@ def _reconstruct_background(
     if not np.all(np.isfinite(lower)):
         raise ValueError("Background inpainting requires a finite unmasked pixel per frame.")
 
-    inpainted = _telea_inpaint_frames(source, mask)
+    measured_peak = np.maximum(np.abs(lower), np.abs(upper)).astype(np.float64)
+    if telea_working_peak is None:
+        inpainted = _telea_inpaint_frames(source, mask)
+    else:
+        inpainted = _telea_inpaint_at_working_scale(source, mask, measured_peak, telea_working_peak)
     filled = inpainted[:, mask]
-    scale = np.maximum(np.abs(lower), np.abs(upper)).astype(np.float64)
-    tolerance = _BACKGROUND_RANGE_TOLERANCE_FRACTION * scale
+    tolerance = _BACKGROUND_RANGE_TOLERANCE_FRACTION * measured_peak
     repair = ~np.isfinite(inpainted)
     repair[:, mask] |= (filled < (lower - tolerance)[:, None]) | (
         filled > (upper + tolerance)[:, None]
@@ -842,6 +892,23 @@ def _reconstruct_background(
     )
     inpainted[repaired_frames] = np.where(repair[repaired_frames], bounded, affected)
     return _BackgroundReconstruction(inpainted, repaired_frames)
+
+
+def _telea_inpaint_at_working_scale(
+    source: np.ndarray, mask: np.ndarray, measured_peak: np.ndarray, working_peak: float,
+) -> np.ndarray:
+    """Reduce Telea's additive gradient correction relative to small input values."""
+
+    scale = np.divide(
+        working_peak, measured_peak, out=np.ones_like(measured_peak), where=measured_peak > 0,
+    )
+    working = np.zeros_like(source)
+    np.multiply(source, scale[:, None, None], where=~mask, out=working)
+    filled = _telea_inpaint_frames(working, mask)[:, mask]
+    result = source.copy()
+    with np.errstate(over="ignore"):
+        result[:, mask] = filled / scale[:, None]
+    return result
 
 
 def _telea_inpaint_frames(source: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -893,13 +960,6 @@ def _disk_footprint(radius: int) -> np.ndarray:
             "Retinal velocity estimation requires scikit-image."
         ) from exc
     return disk(radius)
-
-
-def _dilated_mask(vessel_mask: np.ndarray, footprint: np.ndarray) -> np.ndarray:
-    mask = np.asarray(vessel_mask, dtype=bool)
-    if mask.ndim != 2:
-        raise ValueError(f"vessel_mask must be 2-D for dilation, got {mask.shape}.")
-    return ndi.binary_dilation(mask, structure=np.asarray(footprint, dtype=bool))
 
 
 def _masked_signal(velocity_map: np.ndarray, mask: np.ndarray) -> np.ndarray:

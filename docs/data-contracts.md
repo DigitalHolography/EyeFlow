@@ -163,13 +163,28 @@ publish velocity products. The two velocity estimators use different inputs:
   `band_ratio_frequency_scale_hz` calibration. Zero LF maps to zero; finite
   negative inputs are clamped only in the estimator.
 
-Both use the shared local-background difference and conversion to **physical
-velocity in mm/s**. A debug log entry lists the zero-based indices of frames
+Both use Telea to fill a mask derived from the vessel support and convert
+the signed RMS difference to **physical velocity in mm/s**. Moments dilates
+the support and BandRatio erodes it, both with EyeFlow's default radius of
+2 pixels. Unfilled finite pixels retain their measured frequency. BandRatio's
+vessel averages use the original measurement masks, so unfilled vessel pixels
+contribute zero to the corrected signal. An empty eroded mask yields zero
+correction throughout.
+
+BandRatio scales each frame's unmasked background peak to 1000 for Telea,
+then restores Hz before checking the fill and computing velocity. This limits
+the effect of Telea's additive gradient term at sub-Hz input values.
+
+A debug log entry lists the zero-based indices of frames
 where Telea produced a non-finite background pixel or a filled pixel beyond
 the measured background range plus a tolerance. The range uses finite
 unmasked pixels from that frame, with 5% of its largest absolute value added
 as tolerance at each end. Repaired frames remain in the velocity summaries
 and timing analysis.
+
+When velocity analysis exports pulse figures, `f_bkg_map.png` shows the
+time-averaged background over the full field. `f_bkg_reconstructed_map.png`
+shows the same average in the filled region, where it has finite values.
 
 Systole detection uses Doppler moments velocity for both workflows. A
 band-ratio-only run uses M0 and M2 for timing when available.
