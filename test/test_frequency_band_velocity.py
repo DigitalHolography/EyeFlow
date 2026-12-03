@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,7 +22,10 @@ from pipelines.velocity.estimation import (
     DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
     DEFAULT_LASER_WAVELENGTH_METERS,
     DEFAULT_NUMERICAL_APERTURE,
+    FrequencyBandsEstimatorInputs,
     _build_velocity_provenance,
+    _doppler_frequency_to_velocity_mm_s,
+    _prepare_velocity_workflow,
     _safe_band_ratio,
     estimate_retinal_velocity,
     iter_velocity_estimator_chunks,
@@ -121,15 +125,25 @@ def test_moment_chunks_floor_each_spatial_mean_at_single_precision_epsilon() -> 
     np.testing.assert_array_equal(moment2, original_m2)
 
 
-def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second() -> None:
+def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monkeypatch) -> None:
+    monkeypatch.setattr("pipelines.velocity.estimation.SCRATCH_FRAME_CHUNK_SIZE", 1)
     shape = (2, 16, 16)
     low = np.ones(shape, dtype=np.float32)
-    high = np.ones(shape, dtype=np.float32)
     artery = np.zeros(shape[1:], dtype=bool)
     vein = np.zeros(shape[1:], dtype=bool)
     artery[8, 10] = True
     vein[10, 8] = True
-    high[:, artery | vein] = 4.0
+    background_exclusion = artery | vein
+    background_exclusion[3, 3] = True
+    # Include low LF in a reported vessel, the extra exclusion and its dilated
+    # border, and the remaining neighborhood.
+    low[:, artery] = 1e-8
+    low[:, 3, 3] = 0.0
+    low[:, 3, 4] = 1e-8
+    low[:, 1, 1] = 0.0
+    low[:, 1, 2] = 1e-8
+    high = low.copy()
+    high[:, artery | vein] *= 4.0
 
     result = estimate_retinal_velocity(
         image_maps=ImageMaps(
@@ -141,6 +155,7 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second() ->
         velocity_estimation_method="frequency_bands",
         artery_mask=artery,
         vein_mask=vein,
+        background_mask=background_exclusion,
         optic_disc_center=(7.5, 7.5),
         local_background_dist=1,
     )
@@ -160,7 +175,7 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second() ->
         np.mean(velocity, axis=0),
         rtol=1e-5,
     )
-    np.testing.assert_array_equal(result.maps.moment0_average, np.ones(shape[1:]))
+    np.testing.assert_array_equal(result.maps.moment0_average, low[0])
     np.testing.assert_allclose(result.maps.frms_average[artery | vein], 4.0)
     assert result.provenance["velocity_estimation_method"] == "frequency_bands"
     assert result.provenance["velocity_quantity"] == "physical_velocity"
@@ -173,6 +188,74 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second() ->
     assert result.provenance["band_hf_negative_value_policy"] == "clamp_to_zero_before_ratio"
     assert result.provenance["band_lf_negative_value_policy"] == "clamp_to_zero_before_ratio"
     assert result.provenance["band_lf_zero_value_policy"] == "zero_ratio_without_division"
+    assert result.provenance["band_lf_zero_sample_count"] == 4
+    assert result.provenance["band_lf_near_zero_sample_count"] == 6
+    assert result.provenance["band_lf_vessel_zero_sample_count"] == 0
+    assert result.provenance["band_lf_vessel_near_zero_sample_count"] == 2
+    assert result.provenance["band_lf_neighborhood_zero_sample_count"] == 2
+    assert result.provenance["band_lf_neighborhood_near_zero_sample_count"] == 2
+    assert result.provenance["velocity_inpainting_method"] == "telea"
+    assert result.provenance["velocity_inpainting_radius"] == 5
+
+
+def test_band_only_workflow_correction_reaches_velocity_outputs() -> None:
+    shape = (2, 16, 16)
+    low = np.ones(shape, dtype=np.float32)
+    high = low.copy()
+    artery = np.zeros(shape[1:], dtype=bool)
+    artery[8, 10] = True
+    high[:, 8, 10] = [4.0, 0.0]
+    kwargs = {
+        "image_maps": ImageMaps(moment0=low, moment2=high**2, band_lf=low, band_hf=high),
+        "artery_mask": artery,
+        "vein_mask": np.zeros_like(artery),
+        "optic_disc_center": (7.5, 7.5),
+        "local_background_dist": 1,
+    }
+    prepare_band_workflow = _prepare_velocity_workflow.dispatch(FrequencyBandsEstimatorInputs)
+
+    def prepare_linear_band_workflow(inputs, **options):
+        workflow = prepare_band_workflow(inputs, **options)
+
+        def corrected_chunks():
+            for chunk in workflow.chunks:
+                delta = chunk.estimator_chunk.rms_frequency - chunk.rms_frequency_background
+                yield replace(
+                    chunk,
+                    delta_rms_frequency=delta,
+                    velocity=_doppler_frequency_to_velocity_mm_s(
+                        delta, options["laser_wavelength_m"], options["numerical_aperture"],
+                    ),
+                )
+
+        return replace(
+            workflow,
+            chunks=corrected_chunks(),
+            correction_provenance={
+                **workflow.correction_provenance,
+                "velocity_background_removal": "linear_subtraction",
+            },
+        )
+
+    _prepare_velocity_workflow.register(
+        FrequencyBandsEstimatorInputs, prepare_linear_band_workflow,
+    )
+    try:
+        bands = estimate_retinal_velocity(velocity_estimation_method="frequency_bands", **kwargs)
+        moments = estimate_retinal_velocity(velocity_estimation_method="doppler_moments", **kwargs)
+    finally:
+        _prepare_velocity_workflow.register(FrequencyBandsEstimatorInputs, prepare_band_workflow)
+
+    band_delta = np.array([3.0, -1.0], dtype=np.float32)
+    expected_velocity = _doppler_frequency_to_velocity_mm_s(band_delta)
+    np.testing.assert_allclose(bands.maps.delta_frms_average[artery], [band_delta.mean()])
+    np.testing.assert_allclose(bands.maps.velocity[:, 8, 10], expected_velocity)
+    np.testing.assert_allclose(bands.artery.delta_frms, band_delta)
+    np.testing.assert_allclose(bands.artery.velocity, expected_velocity)
+    assert bands.provenance["velocity_background_removal"] == "linear_subtraction"
+    np.testing.assert_allclose(moments.artery.delta_frms, [np.sqrt(15.0), -1.0])
+    assert moments.provenance["velocity_inpainting_method"] == "telea"
+    assert "velocity_background_removal" not in moments.provenance
 
 
 def test_frequency_band_frequency_scale_is_explicit_and_changes_velocity() -> None:

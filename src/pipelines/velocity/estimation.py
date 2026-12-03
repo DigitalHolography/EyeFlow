@@ -74,7 +74,7 @@ class FrequencyBandsEstimatorInputs(VelocityEstimatorInputs):
 
 @dataclass(frozen=True, slots=True)
 class VelocityEstimatorChunk:
-    """Standard method-independent calculation returned for one frame slice."""
+    """Display image, raw frequency in Hz, and diagnostics for one frame slice."""
 
     chunk_index: int
     chunk_count: int
@@ -82,6 +82,24 @@ class VelocityEstimatorChunk:
     background_image: np.ndarray
     rms_frequency: np.ndarray
     diagnostic_counts: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _VelocityEstimateChunk:
+    """A completed chunk with background and corrected frequency in Hz and velocity in mm/s."""
+
+    estimator_chunk: VelocityEstimatorChunk
+    rms_frequency_background: np.ndarray
+    delta_rms_frequency: np.ndarray
+    velocity: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedVelocityWorkflow:
+    """A method's lazy calculation and metadata for its correction steps."""
+
+    chunks: Iterator[_VelocityEstimateChunk]
+    correction_provenance: Mapping[str, object]
 
 
 @dataclass(slots=True)
@@ -152,15 +170,12 @@ class _VelocityResultAccumulator:
             signals=signals,
         )
 
-    def update(
-        self,
-        estimator_chunk: VelocityEstimatorChunk,
-        *,
-        rms_frequency_background: np.ndarray,
-        delta_rms_frequency: np.ndarray,
-        velocity: np.ndarray,
-    ) -> None:
+    def update(self, chunk: _VelocityEstimateChunk) -> None:
+        estimator_chunk = chunk.estimator_chunk
         frame_slice = estimator_chunk.frame_slice
+        velocity = chunk.velocity
+        rms_frequency_background = chunk.rms_frequency_background
+        delta_rms_frequency = chunk.delta_rms_frequency
         if self.velocity_video is not None:
             self.velocity_video[frame_slice] = velocity
 
@@ -478,6 +493,106 @@ def _doppler_frequency_to_velocity_mm_s(
     ).astype(np.float32, copy=False)
 
 
+@singledispatch
+def _prepare_velocity_workflow(
+    inputs: VelocityEstimatorInputs,
+    *,
+    vessel_mask: np.ndarray,
+    background_exclusion_mask: np.ndarray,
+    local_background_dist: int,
+    laser_wavelength_m: float,
+    numerical_aperture: float,
+) -> _PreparedVelocityWorkflow:
+    """Prepare the masks, chunk calculation, and correction provenance for a method."""
+
+    raise TypeError(f"Unsupported velocity estimator inputs: {type(inputs).__name__}.")
+
+
+@_prepare_velocity_workflow.register
+def _prepare_doppler_moments_workflow(
+    inputs: DopplerMomentsEstimatorInputs,
+    *,
+    vessel_mask: np.ndarray,
+    background_exclusion_mask: np.ndarray,
+    local_background_dist: int,
+    laser_wavelength_m: float,
+    numerical_aperture: float,
+) -> _PreparedVelocityWorkflow:
+    inpaint_mask = _dilated_mask(
+        background_exclusion_mask, _disk_footprint(int(local_background_dist)),
+    )
+    raw_chunks = iter_velocity_estimator_chunks(
+        inputs, vessel_mask=vessel_mask, neighborhood_mask=~inpaint_mask,
+    )
+    return _prepare_telea_workflow(
+        raw_chunks,
+        inpaint_mask=inpaint_mask,
+        laser_wavelength_m=laser_wavelength_m,
+        numerical_aperture=numerical_aperture,
+    )
+
+
+@_prepare_velocity_workflow.register
+def _prepare_frequency_bands_workflow(
+    inputs: FrequencyBandsEstimatorInputs,
+    *,
+    vessel_mask: np.ndarray,
+    background_exclusion_mask: np.ndarray,
+    local_background_dist: int,
+    laser_wavelength_m: float,
+    numerical_aperture: float,
+) -> _PreparedVelocityWorkflow:
+    inpaint_mask = _dilated_mask(
+        background_exclusion_mask, _disk_footprint(int(local_background_dist)),
+    )
+    # LF diagnostics use the pixels available to the background estimator.
+    raw_chunks = iter_velocity_estimator_chunks(
+        inputs, vessel_mask=vessel_mask, neighborhood_mask=~inpaint_mask,
+    )
+    return _prepare_telea_workflow(
+        raw_chunks,
+        inpaint_mask=inpaint_mask,
+        laser_wavelength_m=laser_wavelength_m,
+        numerical_aperture=numerical_aperture,
+    )
+
+
+def _prepare_telea_workflow(
+    raw_chunks: Iterator[VelocityEstimatorChunk],
+    *,
+    inpaint_mask: np.ndarray,
+    laser_wavelength_m: float,
+    numerical_aperture: float,
+) -> _PreparedVelocityWorkflow:
+    """Compose Telea reconstruction, signed RMS correction, and velocity conversion."""
+
+    def corrected_chunks() -> Iterator[_VelocityEstimateChunk]:
+        for estimator_chunk in raw_chunks:
+            f_rms = estimator_chunk.rms_frequency
+            f_rms_background = _inpaint_frame_batch(f_rms, inpaint_mask)
+            delta = _signed_rms_difference(f_rms, f_rms_background)
+            velocity = _doppler_frequency_to_velocity_mm_s(
+                delta,
+                laser_wavelength_m=laser_wavelength_m,
+                numerical_aperture=numerical_aperture,
+            )
+            yield _VelocityEstimateChunk(
+                estimator_chunk=estimator_chunk,
+                rms_frequency_background=f_rms_background,
+                delta_rms_frequency=delta,
+                velocity=velocity,
+            )
+
+    Logger.log("Velocity background inpainting uses OpenCV Telea.")
+    return _PreparedVelocityWorkflow(
+        chunks=corrected_chunks(),
+        correction_provenance={
+            "velocity_inpainting_method": "telea",
+            "velocity_inpainting_radius": INPAINTING_RADIUS,
+        },
+    )
+
+
 def estimate_retinal_velocity(
     *,
     image_maps: ImageMaps,
@@ -508,7 +623,7 @@ def estimate_retinal_velocity(
     frame_count, height, width = (int(size) for size in first_volume.shape)
     artery = np.asarray(artery_mask, dtype=bool)
     vein = np.asarray(vein_mask, dtype=bool)
-    background = (
+    background_exclusion = (
         artery | vein
         if background_mask is None
         else np.asarray(background_mask, dtype=bool)
@@ -516,7 +631,7 @@ def estimate_retinal_velocity(
     if (
         artery.shape != (height, width)
         or vein.shape != (height, width)
-        or background.shape != (height, width)
+        or background_exclusion.shape != (height, width)
     ):
         raise ValueError(
             "Velocity masks must match the active HoloDoppler estimator "
@@ -524,12 +639,17 @@ def estimate_retinal_velocity(
         )
 
     Logger.log(
-        f"Velocity estimator uses {SCRATCH_FRAME_CHUNK_SIZE}-frame batched "
-        "inpainting and summary-only frequency intermediates."
+        f"Velocity estimator uses {SCRATCH_FRAME_CHUNK_SIZE}-frame chunks "
+        "and summary-only frequency intermediates."
     )
-
-    Logger.log("Velocity background inpainting uses OpenCV Telea.")
-    inpaint_mask = _dilated_mask(background, _disk_footprint(int(local_background_dist)))
+    workflow = _prepare_velocity_workflow(
+        estimator_inputs,
+        vessel_mask=artery | vein,
+        background_exclusion_mask=background_exclusion,
+        local_background_dist=local_background_dist,
+        laser_wavelength_m=laser_wavelength,
+        numerical_aperture=numerical_aperture,
+    )
     section_mask = annulus_mask(
         (height, width),
         optic_disc_center,
@@ -548,31 +668,11 @@ def estimate_retinal_velocity(
     diagnostic_counts: dict[str, int] = {}
 
     estimation_started = perf_counter()
-    for estimator_chunk in iter_velocity_estimator_chunks(
-        estimator_inputs,
-        vessel_mask=(artery | vein),
-        neighborhood_mask=~inpaint_mask,
-    ):
-        frame_slice = estimator_chunk.frame_slice
-        f_rms = estimator_chunk.rms_frequency
+    for chunk in workflow.chunks:
+        estimator_chunk = chunk.estimator_chunk
         for name, count in estimator_chunk.diagnostic_counts.items():
             diagnostic_counts[name] = diagnostic_counts.get(name, 0) + count
-        f_rms_background = _inpaint_frame_batch(
-            f_rms,
-            inpaint_mask,
-        )
-        delta = _signed_rms_difference(f_rms, f_rms_background)
-        velocity = _doppler_frequency_to_velocity_mm_s(
-            delta,
-            laser_wavelength_m=laser_wavelength,
-            numerical_aperture=numerical_aperture,
-        )
-        accumulator.update(
-            estimator_chunk,
-            rms_frequency_background=f_rms_background,
-            delta_rms_frequency=delta,
-            velocity=velocity,
-        )
+        accumulator.update(chunk)
         if (
             estimator_chunk.chunk_index == estimator_chunk.chunk_count
             or estimator_chunk.chunk_index % 10 == 0
@@ -580,7 +680,7 @@ def estimate_retinal_velocity(
             Logger.log(
                 "Velocity estimation completed chunk "
                 f"{estimator_chunk.chunk_index}/{estimator_chunk.chunk_count} "
-                f"({frame_slice.stop}/{frame_count} frames)."
+                f"({estimator_chunk.frame_slice.stop}/{frame_count} frames)."
             )
 
     Logger.log_perf(
@@ -594,8 +694,7 @@ def estimate_retinal_velocity(
         laser_wavelength_m=laser_wavelength,
         numerical_aperture=numerical_aperture,
     )
-    provenance["velocity_inpainting_method"] = "telea"
-    provenance["velocity_inpainting_radius"] = INPAINTING_RADIUS
+    provenance.update(workflow.correction_provenance)
     return accumulator.build_result(provenance=provenance)
 
 
