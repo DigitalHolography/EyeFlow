@@ -9,7 +9,7 @@ from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
 )
 from calculations.math import butter_lowpass_filtfilt
 
-from .models import RetinalVelocity, RetinalVelocityData, VesselVelocity, VesselVelocitySignals
+from .models import RetinalVelocity, RetinalVelocityData, VesselVelocity
 
 DEFAULT_VELOCITY_SIGNAL_LOWPASS_HZ = 15.0
 
@@ -25,28 +25,27 @@ def build_velocity(
 ) -> RetinalVelocity:
     """Build the canonical typed result from an estimator output."""
 
+    artery_raw = np.asarray(data.artery.velocity, dtype=np.float32)
+    vein_raw = np.asarray(data.vein.velocity, dtype=np.float32)
+    # Filter the estimator's raw velocity once for the continuous output.
+    artery_filtered = _filter(artery_raw, dt_seconds, lowpass_freq_hz)
+    vein_filtered = _filter(vein_raw, dt_seconds, lowpass_freq_hz)
     return RetinalVelocity(
         maps=data.maps,
-        artery=_build_vessel_velocity(data.artery, dt_seconds, lowpass_freq_hz),
-        vein=_build_vessel_velocity(data.vein, dt_seconds, lowpass_freq_hz),
+        artery=VesselVelocity(
+            signals=data.artery,
+            velocity_filtered=artery_filtered,
+        ),
+        vein=VesselVelocity(
+            signals=data.vein,
+            velocity_filtered=vein_filtered,
+        ),
         vessel_frms_background=data.vessel_frms_background,
         cardiac_cycle=cardiac_cycle,
         cardiac_cycle_source=cardiac_cycle_source,
         dt_seconds=float(dt_seconds),
         provenance=data.provenance,
         index_base=int(index_base),
-    )
-
-
-def _build_vessel_velocity(
-    signals: VesselVelocitySignals, dt_seconds: float, lowpass_freq_hz: float,
-) -> VesselVelocity:
-    filtered = _filter(np.asarray(signals.velocity, dtype=np.float32), dt_seconds, lowpass_freq_hz)
-    simple = signals.velocity_simple
-    return VesselVelocity(
-        signals=signals,
-        velocity_filtered=filtered,
-        velocity_simple_filtered=_filter(simple, dt_seconds, lowpass_freq_hz) if simple is not None else None,
     )
 
 

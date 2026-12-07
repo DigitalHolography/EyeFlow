@@ -7,10 +7,7 @@ from collections.abc import Iterable
 import numpy as np
 
 from input_output.schema import EyeFlowOutputPaths
-from input_output.schema.eyeflow_output import (
-    VELOCITY_WORKFLOW_ROOTS,
-    band_ratio_simple_velocity_path,
-)
+from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_ROOTS
 from input_output.schema.output_payload import DatasetValue
 from input_output.schema.provenance import processing_summary_keys
 from input_output.schema.serialization import serialize_spatial_image
@@ -47,7 +44,7 @@ def pack_velocity_outputs(
         key: value for key, value in velocity.provenance.items()
         if key.startswith("cardiac_cycle_detection_")
     }
-    outputs = {
+    return {
         analysis_paths.velocity_map_avg_masked: _spatial_map_value(
             velocity.maps.velocity_average_masked,
             attrs=velocity_attrs,
@@ -86,15 +83,6 @@ def pack_velocity_outputs(
             unit="s",
         ),
     }
-    simple = getattr(velocity.maps, "velocity_average_simple", None)
-    if simple is not None:
-        canonical = analysis_paths.velocity_map_avg_masked
-        signed_attrs = {**velocity_attrs, "velocity_background_removal": "signed_rms_difference"}
-        outputs[canonical] = _spatial_map_value(velocity.maps.velocity_average_masked, attrs=signed_attrs)
-        outputs[band_ratio_simple_velocity_path(canonical)] = _spatial_map_value(
-            simple, attrs={**velocity_attrs, "velocity_background_removal": "linear_subtraction"},
-        )
-    return outputs
 
 
 def pack_vessel_background_outputs(

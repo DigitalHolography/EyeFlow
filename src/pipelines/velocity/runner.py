@@ -63,8 +63,6 @@ def _inputs(ctx):
 
 
 def _estimates(ctx):
-    from pipelines.velocity_analysis.runner import _segments_required
-
     sources, initial_failures, reference_shape = ctx.dag.require("inputs")
     failures = dict(initial_failures)
     estimates = {}
@@ -90,9 +88,6 @@ def _estimates(ctx):
                 optic_disc_center=segmentation.optic_disc.center,
                 retain_velocity_video=retain_video,
                 velocity_video_allocator=allocator,
-                retain_simple_velocity_video=(
-                    retain_video and method == "frequency_bands" and _segments_required(ctx)
-                ),
             )
         except Exception as exc:  # noqa: BLE001 - isolate a failed scientific workflow
             failures[method] = str(exc)

@@ -13,7 +13,6 @@ from app_settings import UserSettings
 from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
     SuspectedMissedBeatGap,
 )
-from calculations.blood_flow_velocity.signal_analysis.per_beat.segments import per_beat_segment_analysis
 from calculations.blood_flow_velocity.signal_analysis.per_beat.signal import per_beat_signal_analysis
 from calculations.topology import annulus_mask
 from input_output.output_manager import OutputManager
@@ -22,9 +21,7 @@ from input_output.schema import EyeFlowOutputPaths
 from input_output.schema.doppler_view import (
     DV_ARTERY_MASK_PATH, DV_CONFIG_FILENAME, DV_VEIN_MASK_PATH,
 )
-from input_output.schema.eyeflow_output import (
-    band_ratio_simple_velocity_path, band_ratio_simple_waveform_paths, processing_path,
-)
+from input_output.schema.eyeflow_output import processing_path
 from input_output.schema.holodoppler import HD_BAND_HF_PATH, HD_BAND_LF_PATH
 from input_output.schema.provenance import read_dataset_attrs
 from pipeline_engine.execution.runtime import run_pipelines_to_output
@@ -219,19 +216,6 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
         assert band_attrs["velocity_background_mask_radius_px"] == 2
         assert "velocity_background_mask_dilation_radius_px" not in band_attrs
         assert band_attrs["velocity_inpainting_working_peak"] == 1000.0
-        velocity_path = schema.analysis.velocity_map_avg_masked
-        assert "ProcessingBandRatio/Maps/VelocityAverageMasked_frms" not in output
-        signed = output[processing_path(velocity_path, "ProcessingBandRatio")]
-        assert signed.attrs["velocity_background_removal"] == "signed_rms_difference"
-        simple = output[band_ratio_simple_velocity_path(velocity_path)]
-        measured, background = (
-            output[processing_path(path, "ProcessingBandRatio")][()]
-            for path in (schema.analysis.fRMS_avg, schema.analysis.fRMS_bkg_avg)
-        )
-        np.testing.assert_allclose(
-            simple[()], estimation._doppler_frequency_to_velocity_mm_s(measured - background), atol=1e-8,
-        )
-        assert simple.attrs["velocity_background_removal"] == "linear_subtraction"
         assert read_dataset_attrs(boundaries)["velocity_background_mask_radius_px"] == 2
         assert "ProcessingBandRatio/Velocity/QC/BackgroundRepairedFrames/value" not in output
         repair_messages = [
@@ -260,10 +244,7 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
             assert "ProcessingMoments" not in output
 
 
-@pytest.mark.parametrize("with_segments", (True, False))
-def test_band_ratio_velocity_corrections_share_inpainting_and_beat_boundaries(
-    tmp_path, real_output_service, monkeypatch, with_segments,
-):
+def test_band_ratio_publishes_signed_rms_velocity_products(tmp_path, inline_output_service, monkeypatch):
     hd_path = tmp_path / "HD.h5"
     dv_path = tmp_path / "DV.h5"
     vessel = np.zeros((64, 64), dtype=bool)
@@ -290,125 +271,68 @@ def test_band_ratio_velocity_corrections_share_inpainting_and_beat_boundaries(
         dv["segmentation/OpticDisc/mask"] = disc
 
     # A constant known fill isolates the correction and sampling from OpenCV's numerical drift.
-    frames_inpainted = []
-
     def inpaint(source, mask, measured_peak, working_peak):
-        frames_inpainted.append(source.shape[0])
         return np.where(mask, np.float32(2), source)
 
     monkeypatch.setattr(estimation, "_telea_inpaint_at_working_scale", inpaint)
     monkeypatch.setattr(velocity_analysis_runner, "_export_pulse_pngs", lambda *args: None)
     catalog, _ = load_pipeline_catalog()
-    names = {"velocity", "topology_core", "velocity_analysis", "waveform_shape_metrics", "absolute_waveform_metrics"}
-    if with_segments:
-        names.add("lowrank_waveform_decomposition")
+    names = {
+        "velocity", "topology_core", "velocity_analysis", "waveform_shape_metrics",
+        "absolute_waveform_metrics", "lowrank_waveform_decomposition",
+    }
     descriptors = [entry for entry in catalog if entry.name in names]
-    segment_options = ("segments", "quadrants") if with_segments else ()
     path = run_pipelines_to_output(
         output_manager=OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.holo")),
         pipelines=descriptors,
         pipeline_options={
-            "velocity_analysis": ("segments",) if with_segments else (),
-            "waveform_shape_metrics": segment_options,
-            "absolute_waveform_metrics": segment_options,
-            "lowrank_waveform_decomposition": ("quadrants",) if with_segments else (),
+            "velocity_analysis": ("segments",),
+            "waveform_shape_metrics": ("segments", "quadrants"),
+            "absolute_waveform_metrics": ("segments", "quadrants"),
+            "lowrank_waveform_decomposition": ("quadrants",),
         },
         holodoppler_h5=hd_path,
         dopplerview_h5=dv_path,
         settings=UserSettings(values={"velocity_estimation_method": "bandratio", "band_limited_harmonics": 3}),
     )
-    assert sum(frames_inpainted) == low.shape[0]
     schema = EyeFlowOutputPaths.active()
-    comparison = band_ratio_simple_waveform_paths(schema)
+    band_root = "ProcessingBandRatio"
     section = annulus_mask(
         vessel.shape, (30, 32), estimation.SECTION_INNER_RADIUS_FRAC, estimation.SECTION_OUTER_RADIUS_FRAC,
     )
     with h5py.File(path) as output:
         boundaries = output[processing_path(
-            schema.cardiac_cycle.systolic_peak_frame_indices, "ProcessingBandRatio",
+            schema.cardiac_cycle.systolic_peak_frame_indices, band_root,
         )][:]
-        for vessel_name, mask, offsets in (("artery", vessel, (3, -1)), ("vein", vein, (2, -1.5))):
+        for vessel_name, mask, frequencies in (("artery", vessel, (5, 1)), ("vein", vein, (4, 0.5))):
             continuous = getattr(schema.analysis, f"retinal_{vessel_name}_velocity_signal")
             filtered_continuous = getattr(schema.analysis, f"retinal_{vessel_name}_velocity_signal_filtered")
             per_beat = getattr(schema, f"{vessel_name}_per_beat").velocity_signal
-            filtered_paths = getattr(comparison, f"{vessel_name}_per_beat_filtered")
-            continuous_path = processing_path(continuous, "ProcessingBandRatio")
-            per_beat_path = processing_path(per_beat, "ProcessingBandRatio")
-            assert continuous_path + "_frms" not in output
-            assert per_beat_path + "_frms" not in output
-            signed = output[continuous_path]
-            assert signed.attrs["velocity_background_removal"] == "signed_rms_difference"
-            simple = output[band_ratio_simple_velocity_path(continuous)][:]
+            signed = output[processing_path(continuous, band_root)][:]
             corrected_fraction = np.mean(ndi.distance_transform_edt(mask)[mask & section] > 2)
-            delta_hz = np.repeat(offsets, 8) * corrected_fraction
-            expected = estimation._doppler_frequency_to_velocity_mm_s(delta_hz)
-            np.testing.assert_allclose(simple, expected, rtol=1e-6)
-            expected_beat = per_beat_signal_analysis(simple, boundaries, 3, index_base=0)
-            dataset = output[band_ratio_simple_velocity_path(per_beat)]
+            positive_hz, negative_hz = frequencies
+            delta_hz = (np.sqrt(positive_hz**2 - 2**2), -np.sqrt(2**2 - negative_hz**2))
+            expected = estimation._doppler_frequency_to_velocity_mm_s(
+                np.repeat(delta_hz, 8) * corrected_fraction,
+            )
+            np.testing.assert_allclose(signed, expected, rtol=1e-6)
+            expected_beat = per_beat_signal_analysis(signed, boundaries, 3, index_base=0)
+            dataset = output[processing_path(per_beat, band_root)]
             np.testing.assert_array_equal(dataset[:], expected_beat.velocity_signal_per_beat)
-            assert output[per_beat_path].shape == dataset.shape
-            assert dataset.attrs["source_path"] == "/" + band_ratio_simple_velocity_path(continuous)
+            assert dataset.attrs["source_path"] == processing_path(continuous, band_root)
+            filtered = output[processing_path(filtered_continuous, band_root)][:]
+            np.testing.assert_array_equal(filtered, lowpass_velocity_signals(signed, dt_seconds=0.01))
 
-            filtered = output[band_ratio_simple_velocity_path(filtered_continuous)][:]
-            np.testing.assert_array_equal(filtered, lowpass_velocity_signals(simple, dt_seconds=0.01))
-            expected_filtered = per_beat_signal_analysis(filtered, boundaries, 3, index_base=0)
-            np.testing.assert_array_equal(
-                output[filtered_paths.velocity_signal][:], expected_filtered.velocity_signal_per_beat,
-            )
-            np.testing.assert_array_equal(
-                output[filtered_paths.velocity_signal_band_limited][:],
-                expected_filtered.velocity_signal_per_beat_band_limited,
-            )
-            for name, waveform in (
-                ("raw", expected_filtered.velocity_signal_per_beat),
-                ("bandlimited", expected_filtered.velocity_signal_per_beat_band_limited),
-            ):
-                rectified = np.maximum(waveform, 0)
-                mean = rectified.mean(axis=1)
-                metric = f"{comparison.absolute_waveform_metrics_root}/{vessel_name}/global/{name}/vmean"
-                np.testing.assert_allclose(output[metric][:], mean, rtol=1e-6)
-                shape_metric = f"{comparison.waveform_shape_metrics_root}/{vessel_name}/global/{name}/PI"
-                np.testing.assert_allclose(output[shape_metric][:], np.ptp(rectified, axis=1) / mean, rtol=1e-6)
-
-        continuous = schema.artery_segments.velocity_signal
-        per_beat = schema.artery_per_beat.segment_velocity_signal
-        continuous_path = processing_path(continuous, "ProcessingBandRatio")
-        per_beat_path = processing_path(per_beat, "ProcessingBandRatio")
-        assert continuous_path + "_frms" not in output
-        assert per_beat_path + "_frms" not in output
-        if not with_segments:
-            assert band_ratio_simple_velocity_path(continuous) not in output
-            assert band_ratio_simple_velocity_path(per_beat) not in output
-            return
-        signed = output[continuous_path][:]
-        simple = output[band_ratio_simple_velocity_path(continuous)][:]
-        assert np.isfinite(simple).any()
-        assert np.nanmax(simple) > 0 and np.nanmin(simple) < 0
-        np.testing.assert_array_equal(np.isfinite(signed), np.isfinite(simple))
-        np.testing.assert_allclose(signed[:8], simple[:8] * np.sqrt(21) / 3, atol=1e-8)
-        np.testing.assert_allclose(signed[8:], simple[8:] * np.sqrt(3), atol=1e-8)
-        expected = per_beat_segment_analysis(simple.transpose(2, 1, 0), boundaries, 3, index_base=0)
-        dataset = output[band_ratio_simple_velocity_path(per_beat)]
-        np.testing.assert_array_equal(dataset[:], expected.velocity_signal_per_beat_per_segment)
-        assert output[per_beat_path].shape == dataset.shape
-        filtered = output[band_ratio_simple_velocity_path(schema.artery_segments.velocity_signal_filtered)][:]
-        np.testing.assert_array_equal(filtered, lowpass_velocity_signals(simple, dt_seconds=0.01, axis=0))
-        expected = per_beat_segment_analysis(filtered.transpose(2, 1, 0), boundaries, 3, index_base=0)
-        np.testing.assert_array_equal(
-            output[comparison.artery_per_beat_filtered.segment_velocity_signal][:],
-            expected.velocity_signal_per_beat_per_segment,
-        )
-        np.testing.assert_array_equal(
-            output[comparison.artery_per_beat_filtered.segment_velocity_signal_band_limited][:],
-            expected.velocity_signal_per_beat_per_segment_band_limited,
-        )
-        assert f"{comparison.waveform_shape_metrics_root}/artery/by_segment/raw_segment/PI" in output
-        assert f"{comparison.waveform_shape_metrics_root}/artery/Quadrants" in output
-        assert f"{comparison.absolute_waveform_metrics_root}/artery/Quadrants" in output
-        baseline = output[f"{comparison.lowrank_waveform_decomposition_root}/artery/raw/baseline/mu_acq"]
-        segment_means = expected.velocity_signal_per_beat_per_segment.mean(axis=(0, 1))
-        np.testing.assert_allclose(baseline[()], np.nanmedian(segment_means), rtol=1e-6)
-        assert f"{comparison.lowrank_waveform_decomposition_root}/artery/Quadrants" in output
+        for product in (
+            schema.analysis.velocity_map_avg_masked,
+            schema.artery_segments.velocity_signal,
+            schema.artery_per_beat.segment_velocity_signal,
+            schema.waveform_shape_metrics_root,
+            schema.absolute_waveform_metrics_root,
+            schema.lowrank_waveform_decomposition_root,
+        ):
+            assert processing_path(product, band_root) in output
+        assert output[band_root].visit(lambda name: name if name.endswith("_simple") else None) is None
 
 
 def _cardiac_cycle():

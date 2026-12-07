@@ -7,7 +7,6 @@ from data_manager import InvocationResource
 from pipeline_engine import ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 from pipelines.velocity_analysis import velocity_analysis
-from pipelines.velocity_analysis.outputs.paths import waveform_metric_output_paths
 
 from .outputs import pack_absolute_waveform_outputs
 from .quadrants import pack_quadrant_metrics
@@ -26,12 +25,10 @@ def _selected_metrics(values, ctx):
 
 def _metrics(branch, ctx):
     _, values = ctx.dag.require("inputs")
-    computed = {}
-    for paths in waveform_metric_output_paths(values):
-        computed.update(pack_absolute_waveform_outputs(
-            values, output_paths=paths, include_segments=branch == "segment_metrics",
-            include_global=branch == "global_metrics", include_quadrants=False,
-        ))
+    computed = pack_absolute_waveform_outputs(
+        values, include_segments=branch == "segment_metrics",
+        include_global=branch == "global_metrics", include_quadrants=False,
+    )
     computed = ctx.dag.handoff(branch, computed)
     ctx.state.set("absolute_waveform_metric_outputs", {
         **ctx.state.get("absolute_waveform_metric_outputs", {}),
@@ -42,9 +39,8 @@ def _metrics(branch, ctx):
 def _quadrants(ctx):
     analysis, inputs = ctx.dag.require("inputs")
     values = {**inputs, **ctx.dag.require("global_metrics"), **ctx.dag.require("segment_metrics")}
-    outputs = {}
-    for paths in waveform_metric_output_paths(inputs):
-        outputs.update(pack_quadrant_metrics(values, analysis.artery_segments, analysis.vein_segments, paths))
+    from input_output.schema import EyeFlowOutputPaths
+    outputs = pack_quadrant_metrics(values, analysis.artery_segments, analysis.vein_segments, EyeFlowOutputPaths.active())
     outputs = ctx.dag.handoff("quadrants", outputs)
     ctx.state.set("absolute_waveform_metric_outputs", {**ctx.state["absolute_waveform_metric_outputs"], **outputs})
 

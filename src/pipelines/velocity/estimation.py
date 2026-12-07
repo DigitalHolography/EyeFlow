@@ -129,7 +129,6 @@ class _VelocityResultAccumulator:
         vein_mask: np.ndarray,
         retain_velocity_video: bool,
         velocity_video_allocator: VelocityVideoAllocator | None,
-        is_band_ratio: bool,
     ) -> _VelocityResultAccumulator:
         spatial_shape = section_mask.shape
         averages = {
@@ -156,13 +155,16 @@ class _VelocityResultAccumulator:
                 "vein_delta_frms",
             )
         }
-        if is_band_ratio:
-            for vessel in ("artery", "vein"):
-                signals[f"{vessel}_velocity_simple"] = np.full(frame_count, np.nan, dtype=np.float32)
         video_shape = (frame_count, *spatial_shape)
         video = None
         if retain_velocity_video:
-            video = _allocate_velocity_video(video_shape, velocity_video_allocator)
+            video = (
+                velocity_video_allocator(video_shape)
+                if velocity_video_allocator is not None
+                else np.empty(video_shape, dtype=np.float32)
+            )
+            if video.shape != video_shape or video.dtype != np.float32 or not video.flags.writeable:
+                raise ValueError("Velocity video storage must be a writable float32 (frame, y, x) array.")
         return cls(
             frame_count=frame_count,
             section_mask=section_mask,
@@ -179,7 +181,6 @@ class _VelocityResultAccumulator:
         background_frequency: np.ndarray,
         corrected_frequency: np.ndarray,
         velocity: np.ndarray,
-        simple_velocity: np.ndarray | None,
     ) -> None:
         frame_slice = chunk.frame_slice
         if self.velocity_video is not None:
@@ -200,17 +201,12 @@ class _VelocityResultAccumulator:
             background_frequency,
             self.artery_section | self.vein_section,
         )
-        if simple_velocity is not None:
-            for vessel, mask in (("artery", self.artery_section), ("vein", self.vein_section)):
-                self.signals[f"{vessel}_velocity_simple"][frame_slice] = _masked_signal(simple_velocity, mask)
 
     def build_result(
         self,
         *,
         background_reconstruction_mask: np.ndarray,
         provenance: Mapping[str, object],
-        velocity_simple: np.ndarray | None,
-        velocity_average_simple: np.ndarray | None,
     ) -> RetinalVelocityData:
         return RetinalVelocityData(
             maps=RetinalVelocityMaps(
@@ -223,8 +219,6 @@ class _VelocityResultAccumulator:
                 delta_frms_average=self._average("delta_frms"),
                 section_mask=self.section_mask,
                 background_reconstruction_mask=background_reconstruction_mask,
-                velocity_simple=velocity_simple,
-                velocity_average_simple=velocity_average_simple,
             ),
             artery=self._vessel_signals("artery"),
             vein=self._vessel_signals("vein"),
@@ -242,15 +236,7 @@ class _VelocityResultAccumulator:
             frms=self.signals[f"{vessel}_frms"],
             frms_background=self.signals[f"{vessel}_frms_background"],
             delta_frms=self.signals[f"{vessel}_delta_frms"],
-            velocity_simple=self.signals.get(f"{vessel}_velocity_simple"),
         )
-
-
-def _allocate_velocity_video(shape, allocator: VelocityVideoAllocator | None) -> np.ndarray:
-    video = allocator(shape) if allocator is not None else np.empty(shape, dtype=np.float32)
-    if video.shape != shape or video.dtype != np.float32 or not video.flags.writeable:
-        raise ValueError("Velocity video storage must be a writable float32 (frame, y, x) array.")
-    return video
 
 
 def resolve_velocity_estimator_inputs(
@@ -587,7 +573,6 @@ def estimate_retinal_velocity(
     band_ratio_frequency_scale_hz: float = DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
     retain_velocity_video: bool = True,
     velocity_video_allocator: VelocityVideoAllocator | None = None,
-    retain_simple_velocity_video: bool = False,
 ) -> RetinalVelocityData:
     """Estimate velocity in chunks using ``local_background_dist`` as the mask radius."""
 
@@ -616,7 +601,6 @@ def estimate_retinal_velocity(
         section_inner_radius_frac,
         section_outer_radius_frac,
     )
-    is_band_ratio = isinstance(inputs, FrequencyBandsEstimatorInputs)
     accumulator = _VelocityResultAccumulator.create(
         frame_count=frame_count,
         section_mask=section_mask,
@@ -624,11 +608,7 @@ def estimate_retinal_velocity(
         vein_mask=vein,
         retain_velocity_video=retain_velocity_video,
         velocity_video_allocator=velocity_video_allocator,
-        is_band_ratio=is_band_ratio,
     )
-    simple_video = None
-    if is_band_ratio and retain_simple_velocity_video:
-        simple_video = _allocate_velocity_video((frame_count, height, width), velocity_video_allocator)
 
     diagnostic_counts: Counter[str] = Counter()
     repaired_frames = np.zeros(frame_count, dtype=bool)
@@ -641,14 +621,7 @@ def estimate_retinal_velocity(
         background = workflow.reconstruct_background(frequency_hz)
         corrected_hz = workflow.remove_background(frequency_hz, background.frequency_hz)
         velocity = workflow.convert_velocity(corrected_hz, laser_wavelength, numerical_aperture)
-        simple_velocity = None
-        if is_band_ratio:
-            simple_velocity = workflow.convert_velocity(
-                frequency_hz - background.frequency_hz, laser_wavelength, numerical_aperture,
-            )
-            if simple_video is not None:
-                simple_video[chunk.frame_slice] = simple_velocity
-        accumulator.update(chunk, background.frequency_hz, corrected_hz, velocity, simple_velocity)
+        accumulator.update(chunk, background.frequency_hz, corrected_hz, velocity)
         repaired_frames[chunk.frame_slice] = background.repaired_frames
         diagnostic_counts.update(chunk.diagnostic_counts)
 
@@ -677,18 +650,9 @@ def estimate_retinal_velocity(
         numerical_aperture=numerical_aperture,
     )
     provenance.update(workflow.correction_provenance)
-    simple_average = None
-    if is_band_ratio:
-        # Linearity lets the comparison map reuse the unrounded frequency sums.
-        summed_delta = accumulator.averages["frms"] - accumulator.averages["frms_background"]
-        simple_average = workflow.convert_velocity(
-            summed_delta / max(frame_count, 1), laser_wavelength, numerical_aperture,
-        )
     return accumulator.build_result(
         background_reconstruction_mask=workflow.reconstruction_mask,
         provenance=provenance,
-        velocity_simple=simple_video,
-        velocity_average_simple=simple_average,
     )
 
 

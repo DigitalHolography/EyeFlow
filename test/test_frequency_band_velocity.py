@@ -142,9 +142,7 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
         background_mask=background_exclusion,
         optic_disc_center=(7.5, 7.5),
     )
-    result = estimate_retinal_velocity(
-        **options, band_ratio_frequency_scale_hz=2.0, retain_simple_velocity_video=True,
-    )
+    result = estimate_retinal_velocity(**options, band_ratio_frequency_scale_hz=2.0)
     sub_hz = estimate_retinal_velocity(**options, band_ratio_frequency_scale_hz=0.002)
     velocity = np.asarray(result.maps.velocity)
     reconstructed = result.maps.background_reconstruction_mask
@@ -156,12 +154,6 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
         result.maps.frms_average[~reconstructed],
     )
     np.testing.assert_array_equal(velocity[:, ~reconstructed], 0.0)
-    simple = result.maps.velocity_simple
-    expected_simple = _doppler_frequency_to_velocity_mm_s(
-        result.maps.frms_average - result.maps.frms_background_average,
-    )
-    np.testing.assert_allclose(simple, np.broadcast_to(expected_simple, shape), rtol=1e-5)
-    np.testing.assert_allclose(result.maps.velocity_average_simple, expected_simple, rtol=1e-5)
     np.testing.assert_allclose(
         sub_hz.maps.frms_background_average * 1000,
         result.maps.frms_background_average,

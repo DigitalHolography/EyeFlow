@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 EYEFLOW_V2_OUTPUT_SCHEMA = "eyeflow_v2"
 
@@ -27,14 +27,6 @@ def processing_path(path: str, root: str) -> str:
     ):
         return "ProcessingWidth/SpatialGradient/BandRatio" + normalized[len(gradient_root):]
     return normalized
-
-
-def band_ratio_simple_velocity_path(path: str) -> str:
-    """Return the linear-subtraction counterpart of a Band Ratio map or signal."""
-    path = processing_path(path, VELOCITY_WORKFLOW_ROOTS["frequency_bands"])
-    if path.endswith("/value"):
-        return f"{path.removesuffix('/value')}_simple/value"
-    return f"{path}_simple"
 
 
 @dataclass(frozen=True)
@@ -206,32 +198,6 @@ class EyeFlowOutputPaths:
                 f"Known: {EYEFLOW_V2_OUTPUT_SCHEMA}."
             )
         return EYEFLOW_V2_OUTPUT
-
-
-def band_ratio_simple_waveform_paths(schema: EyeFlowOutputPaths) -> EyeFlowOutputPaths:
-    """Select the simple filtered inputs and their separate waveform metric roots."""
-    return replace(
-        schema,
-        artery_per_beat_filtered=_simple_filtered_beat_paths(schema.artery_per_beat_filtered),
-        vein_per_beat_filtered=_simple_filtered_beat_paths(schema.vein_per_beat_filtered),
-        waveform_shape_metrics_root=band_ratio_simple_velocity_path(schema.waveform_shape_metrics_root),
-        absolute_waveform_metrics_root=band_ratio_simple_velocity_path(schema.absolute_waveform_metrics_root),
-        lowrank_waveform_decomposition_root=band_ratio_simple_velocity_path(schema.lowrank_waveform_decomposition_root),
-    )
-
-
-def _simple_filtered_beat_paths(paths: VelocityPerBeatOutputPaths) -> VelocityPerBeatOutputPaths:
-    def simple(path: str | None) -> str | None:
-        return band_ratio_simple_velocity_path(path) if path is not None else None
-
-    return VelocityPerBeatOutputPaths(
-        velocity_signal=band_ratio_simple_velocity_path(paths.velocity_signal),
-        velocity_signal_fft_abs=band_ratio_simple_velocity_path(paths.velocity_signal_fft_abs),
-        velocity_signal_fft_arg=band_ratio_simple_velocity_path(paths.velocity_signal_fft_arg),
-        velocity_signal_band_limited=band_ratio_simple_velocity_path(paths.velocity_signal_band_limited),
-        segment_velocity_signal=simple(paths.segment_velocity_signal),
-        segment_velocity_signal_band_limited=simple(paths.segment_velocity_signal_band_limited),
-    )
 
 
 def _segmentation_paths(root: str) -> SegmentationOutputPaths:

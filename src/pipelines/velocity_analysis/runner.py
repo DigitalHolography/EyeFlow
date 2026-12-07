@@ -46,7 +46,6 @@ from .outputs import (
     pack_velocity_profile_analysis_outputs,
     pack_velocity_profile_fft_outputs,
 )
-from .outputs.per_beat import pack_simple_per_beat_outputs
 from .sources import VelocityAnalysisSourceData, load_velocity_analysis_source_data
 
 
@@ -123,21 +122,6 @@ def _segments(ctx):
     segments = tuple(replace(value, filtered_signal=lowpass_velocity_signals(
         value.profile.segment_signal, dt_seconds=dt)) if value is not None else None
         for value in (artery, vein))
-    if retinal.maps.velocity_simple is not None:
-        topologies = prepared_topologies(ctx)
-        linear_segments = _segment_velocity_inputs(
-            retinal.maps.velocity_simple, source, topologies["artery"].native.ring_settings, ctx,
-            cycle_boundary_indexes=retinal.cycle_boundary_indexes,
-            prepared_topologies=topologies, comparison_only=True,
-        )
-        segments = tuple(
-            replace(
-                primary,
-                simple_signal=linear.profile.segment_signal,
-                simple_filtered_signal=lowpass_velocity_signals(linear.profile.segment_signal, dt_seconds=dt),
-            )
-            for primary, linear in zip(segments, linear_segments, strict=True)
-        )
     ctx.dag.handoff("segments", segments)
 
 
@@ -164,7 +148,6 @@ def _segment_signals(ctx):
 def _per_beat_outputs(ctx):
     analysis = ctx.dag.require("analysis")
     values = pack_velocity_per_beat_inputs(analysis.per_beat_result, velocity=analysis.velocity)
-    values.update(pack_simple_per_beat_outputs(analysis, values))
     ctx.dag.handoff("waveform_inputs", values)
 
 
@@ -403,9 +386,8 @@ def _segment_velocity_inputs(
     *,
     cycle_boundary_indexes,
     prepared_topologies=None,
-    comparison_only: bool = False,
 ) -> tuple[VelocitySegmentResult, VelocitySegmentResult]:
-    velocity_analysis_scheduled = not comparison_only and ctx.pipeline_scheduled("velocity_analysis")
+    velocity_analysis_scheduled = ctx.pipeline_scheduled("velocity_analysis")
     retain_velocity_maps = bool(
         velocity_analysis_scheduled
         and ctx.option_enabled(
@@ -437,8 +419,7 @@ def _segment_velocity_inputs(
     compute_transverse_profiles = bool(
         compute_profile_outputs
         or (
-            not comparison_only
-            and ctx.pipeline_scheduled("blood_volume_rate")
+            ctx.pipeline_scheduled("blood_volume_rate")
             and ctx.option_enabled("gradient_edges", pipeline="blood_volume_rate")
         )
     )

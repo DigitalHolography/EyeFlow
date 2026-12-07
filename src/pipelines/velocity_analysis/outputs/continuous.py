@@ -3,7 +3,6 @@
 import numpy as np
 
 from input_output.schema import EyeFlowOutputPaths
-from input_output.schema.eyeflow_output import band_ratio_simple_velocity_path
 from input_output.schema.serialization import serialize_segment_velocity
 from pipelines.velocity.models import RetinalVelocity
 from pipelines.velocity.outputs import metric_value
@@ -26,7 +25,7 @@ def pack_continuous_velocity_outputs(
     vein_raw = velocity.continuous("vein", raw=True)
     artery_filtered = velocity.continuous("artery")
     vein_filtered = velocity.continuous("vein")
-    outputs = {
+    return {
         paths.retinal_artery_velocity_signal: metric_value(
             artery_raw,
             attrs=attrs,
@@ -44,20 +43,6 @@ def pack_continuous_velocity_outputs(
             attrs=filtered_attrs,
         ),
     }
-    for vessel, raw_path, filtered_path in (
-        ("artery", paths.retinal_artery_velocity_signal, paths.retinal_artery_velocity_signal_filtered),
-        ("vein", paths.retinal_vein_velocity_signal, paths.retinal_vein_velocity_signal_filtered),
-    ):
-        signals = getattr(velocity, vessel, None)
-        for path, simple in (
-            (raw_path, getattr(signals, "velocity_simple", None)),
-            (filtered_path, getattr(signals, "velocity_simple_filtered", None)),
-        ):
-            if simple is not None:
-                outputs[band_ratio_simple_velocity_path(path)] = _simple_signal_value(
-                    simple, outputs[path][1], dim_desc=("frame",),
-                )
-    return outputs
 
 
 def pack_segment_velocity_outputs(
@@ -113,12 +98,6 @@ def _pack_segment_velocity_output(
             dim_desc=("frame", "branch", "radius"),
         )
     }
-    simple = getattr(segments, "simple_signal", None)
-    if simple is not None:
-        raw_path = paths.velocity_signal
-        outputs[band_ratio_simple_velocity_path(raw_path)] = _simple_signal_value(
-            serialize_segment_velocity(simple), outputs[raw_path][1],
-        )
     if paths.velocity_signal_filtered is not None:
         filtered = getattr(segments, "filtered_signal", None)
         if filtered is None:
@@ -131,20 +110,7 @@ def _pack_segment_velocity_output(
             },
             dim_desc=("frame", "branch", "radius"),
         )
-        simple_filtered = getattr(segments, "simple_filtered_signal", None)
-        if simple_filtered is not None:
-            outputs[band_ratio_simple_velocity_path(paths.velocity_signal_filtered)] = _simple_signal_value(
-                serialize_segment_velocity(simple_filtered), outputs[paths.velocity_signal_filtered][1],
-            )
     return outputs
-
-
-def _simple_signal_value(data, primary_attrs, *, dim_desc=None):
-    primary_attrs["velocity_background_removal"] = "signed_rms_difference"
-    return metric_value(
-        data, attrs={**primary_attrs, "velocity_background_removal": "linear_subtraction"},
-        dim_desc=dim_desc,
-    )
 
 
 def _lowpass_segment_velocity(values: np.ndarray, source_data) -> np.ndarray:
