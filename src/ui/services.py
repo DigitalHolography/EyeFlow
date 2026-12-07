@@ -13,6 +13,8 @@ from typing import Protocol
 
 
 class DialogService(Protocol):
+    def askokcancel(self, title: str, message: str) -> bool: ...
+
     def showwarning(self, title: str, message: str) -> object: ...
 
     def showerror(self, title: str, message: str) -> object: ...
@@ -35,6 +37,9 @@ class PathOpener(Protocol):
 
 
 class TkDialogService:
+    def askokcancel(self, title: str, message: str) -> bool:
+        return messagebox.askokcancel(title, message, default=messagebox.CANCEL)
+
     def showwarning(self, title: str, message: str) -> object:
         return messagebox.showwarning(title, message)
 

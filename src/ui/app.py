@@ -60,7 +60,6 @@ class ProcessApp(BaseAppTk):
         self.pipeline_disclosure_widgets: dict[str, tk.Widget] = {}
         self.holo_input_var = tk.StringVar()
         self.run_progress_var = tk.DoubleVar(value=0.0)
-        self._selected_holo_input_paths: list[Path] = []
         self._synchronizing_holo_input_var = False
         self.minimal_status_var = tk.StringVar(value="Ready.")
         self.pipeline_library_summary_var = tk.StringVar(value="")

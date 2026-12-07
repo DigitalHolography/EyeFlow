@@ -1,13 +1,14 @@
 """Resolve and expand selected HOLO markers, run folders, lists, and ZIP inputs."""
 
 import os
-from collections.abc import Iterator, Sequence
+import stat
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .layout import HoloRunLayout
-from .discovery import discover_run_inputs, is_run_directory
+from .layout import HoloRunInputs, HoloRunLayout
+from .discovery import discover_run_inputs, is_run_directory, iter_run_inputs
 from ..archives import extracted_zip_tree
 
 HOLO_SUFFIX = ".holo"
@@ -88,12 +89,7 @@ def resolve_holo_run_layout(
 
 
 def resolve_stem_run_layout(stem: str, root_dir: Path) -> HoloRunLayout:
-    root_dir = _absolute(root_dir)
-    run_layout = HoloRunLayout(
-        _holo_path=root_dir / f"{stem}{HOLO_SUFFIX}",
-        _stem=stem,
-        _root_dir=root_dir / stem,
-    )
+    run_layout = _stem_layout(stem, _absolute(root_dir))
     run_layout.require_inputs()
     return run_layout
 
@@ -101,118 +97,158 @@ def resolve_stem_run_layout(stem: str, root_dir: Path) -> HoloRunLayout:
 def resolve_selected_run_layouts(
     input_paths: Sequence[Path],
 ) -> list[HoloRunLayout]:
+    return [result.layout for result in resolve_selected_run_inputs(input_paths)]
+
+
+def resolve_selected_run_inputs(input_paths: Sequence[Path]) -> tuple[HoloRunInputs, ...]:
+    return require_run_inputs(iter_input_probes(input_paths))
+
+
+def require_run_inputs(probes: Iterator[HoloRunInputs] | Sequence[HoloRunInputs]) -> tuple[HoloRunInputs, ...]:
+    results = tuple(probes)
+    errors = [f"{result.layout.input_path}:\n" + "\n".join(result.errors)
+              for result in results if not result.ready]
+    if errors:
+        raise FileNotFoundError(
+            "Missing required input data for one or more selected runs:\n\n" + "\n\n".join(errors)
+        )
+    if not results:
+        raise ValueError("No .holo files or matching HD/DV run folders were found.")
+    return results
+
+
+def iter_input_probes(
+    input_paths: Sequence[Path], *, recurse: bool = False, seen: set[str] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    on_error: Callable[[Exception], None] | None = None,
+) -> Iterator[HoloRunInputs]:
+    """Expand a selection and yield each acquisition as its companions are checked."""
     normalized = [_absolute(path) for path in input_paths]
     if not normalized:
         raise ValueError(
             f"Select {HOLO_SUFFIX} files, matching HD/DV run folders, "
             f"or one {INPUT_LIST_SUFFIX} list."
         )
-    if len(normalized) == 1 and normalized[0].suffix.lower() == INPUT_LIST_SUFFIX and (
-        not normalized[0].is_dir()
-    ):
-        input_list_path = normalized[0]
-        input_list = read_holo_input_list(input_list_path)
-        return [
-            resolve_stem_run_layout(stem, root_dir)
-            for root_dir, stem in input_list.path_stem_pairs
-        ]
-    if any(path.suffix.lower() == INPUT_LIST_SUFFIX and not path.is_dir() for path in normalized):
+    lists = [path for path in normalized if path.suffix.lower() == INPUT_LIST_SUFFIX and not path.is_dir()]
+    if lists and len(normalized) != 1:
         raise ValueError(
             f"Select either one {INPUT_LIST_SUFFIX} list or "
             f"{HOLO_SUFFIX} files and HD/DV run folders."
         )
-
-    resolved: list[HoloRunLayout] = []
-    errors: list[str] = []
-    for holo_path in normalized:
+    candidates = (
+        ((_stem_layout(stem, root_dir), None, False)
+         for root_dir, stem in _iter_list_entries(lists[0], on_error=on_error))
+        if lists else _iter_selected_layouts(normalized, recurse, should_stop, on_error)
+    )
+    for layout, child_folders, check_marker in candidates:
+        if should_stop is not None and should_stop():
+            return
         try:
-            if holo_path.is_dir():
-                if not is_run_directory(holo_path):
-                    raise ValueError(
-                        f"Run folder must contain {holo_path.name}_HD and "
-                        f"{holo_path.name}_DV directories:\n{holo_path}"
-                    )
-                layout = HoloRunLayout.from_run_directory(holo_path)
-                layout.require_inputs()
-                resolved.append(layout)
-            else:
-                resolved.append(resolve_holo_run_layout(holo_path))
-        except (FileNotFoundError, ValueError) as exc:
-            errors.append(f"{holo_path}:\n{exc}")
+            if seen is not None:
+                path_key = os.path.normcase(str(layout.root_dir))
+                if path_key in seen:
+                    continue
+                key = os.path.normcase(str(layout.root_dir.resolve()))
+                if key in seen:
+                    continue
+                seen.update((path_key, key))
+            if check_marker:
+                _validate_holo_file(layout.holo_path)
+            result = layout.inspect_inputs(child_folders)
+        except (OSError, ValueError, RuntimeError) as exc:
+            result = HoloRunInputs(layout, errors=(str(exc),))
+        yield result
 
-    if errors:
-        raise FileNotFoundError(
-            "Missing required input data for one or more selected "
-            "runs:\n\n"
-            + "\n\n".join(errors)
-        )
-    return resolved
+
+def _iter_selected_layouts(paths, recurse, should_stop, on_error):
+    for path in paths:
+        if should_stop is not None and should_stop():
+            return
+        try:
+            if not path.is_dir():
+                yield HoloRunLayout.from_holo(path), None, True
+            elif recurse:
+                found = False
+                for candidate, children in iter_run_inputs(path, should_stop=should_stop, on_error=on_error):
+                    found = True
+                    layout = (HoloRunLayout.from_holo(candidate) if candidate.suffix.lower() == HOLO_SUFFIX
+                              and not candidate.is_dir() else HoloRunLayout.from_run_directory(candidate))
+                    yield layout, children, False
+                if not found and on_error is not None and (should_stop is None or not should_stop()):
+                    on_error(ValueError(f"No .holo files or matching HD/DV run folders were found in {path}."))
+            else:
+                yield HoloRunLayout.from_run_directory(path), None, False
+        except (OSError, ValueError, RuntimeError) as exc:
+            if on_error is None:
+                raise
+            on_error(exc)
 
 
 def read_holo_input_list(input_list_path: Path) -> HoloInputList:
+    return HoloInputList(path_stem_pairs=tuple(_iter_list_entries(input_list_path)))
+
+
+def _iter_list_entries(
+    input_list_path: Path, *, on_error: Callable[[Exception], None] | None = None,
+) -> Iterator[tuple[Path, str]]:
     input_list_path = _absolute(input_list_path)
-    entries: list[str] = []
-    for line in input_list_path.read_text(encoding="utf-8-sig").splitlines():
-        entry = line.strip()
-        if entry[:1] in {"\"", "'"} and entry[-1:] == entry[:1]:
-            entry = entry[1:-1]
-        if entry:
-            entries.append(entry)
-    if not entries:
+    found = False
+    with input_list_path.open(encoding="utf-8-sig") as source:
+        for line_number, line in enumerate(source, 1):
+            entry = line.strip()
+            if entry[:1] in {"\"", "'"} and entry[-1:] == entry[:1]:
+                entry = entry[1:-1]
+            if entry:
+                found = True
+                try:
+                    parsed = _parse_input_list_entry(entry, input_list_path.parent)
+                except (ValueError, RuntimeError) as exc:
+                    if on_error is None:
+                        raise
+                    on_error(ValueError(f"{input_list_path}, line {line_number}: {exc}"))
+                else:
+                    yield parsed
+    if not found:
         raise ValueError(f"Input list is empty:\n{input_list_path}")
-    return HoloInputList(
-        path_stem_pairs=tuple(
-            _parse_input_list_entries(entries, input_list_path.parent)
-        )
-    )
 
 
 def holo_input_status(
     holo_path: Path,
 ) -> HoloInputStatus:
-    holo_path = _absolute(holo_path)
-    if holo_path.is_dir():
-        layout = HoloRunLayout.from_run_directory(holo_path)
-        return HoloInputStatus(hd=layout.has_hd_h5, dv=layout.has_dv_h5)
-    try:
-        _validate_holo_file(holo_path)
-    except (FileNotFoundError, ValueError):
-        return HoloInputStatus(hd=False, dv=False)
-
-    run_layout = HoloRunLayout.from_holo(holo_path)
-    return HoloInputStatus(
-        hd=run_layout.has_hd_h5,
-        dv=run_layout.has_dv_h5,
-    )
+    path = _absolute(holo_path)
+    if path.is_dir():
+        layout = HoloRunLayout.from_run_directory(path)
+    else:
+        try:
+            _validate_holo_file(path)
+        except (FileNotFoundError, ValueError):
+            return HoloInputStatus(hd=False, dv=False)
+        layout = HoloRunLayout.from_holo(path)
+    return _input_status(layout.inspect_inputs())
 
 
 def stem_input_status(stem: str, root_dir: Path) -> HoloInputStatus:
-    root_dir = _absolute(root_dir)
-    run_layout = HoloRunLayout(
+    return _input_status(_stem_layout(stem, _absolute(root_dir)).inspect_inputs())
+
+
+def _input_status(inputs: HoloRunInputs) -> HoloInputStatus:
+    return HoloInputStatus(hd=inputs.hd_h5 is not None, dv=inputs.dv_h5 is not None)
+
+
+def _stem_layout(stem: str, root_dir: Path) -> HoloRunLayout:
+    return HoloRunLayout(
         _holo_path=root_dir / f"{stem}{HOLO_SUFFIX}",
         _stem=stem,
         _root_dir=root_dir / stem,
     )
-    return HoloInputStatus(
-        hd=run_layout.has_hd_h5,
-        dv=run_layout.has_dv_h5,
-    )
 
 
-def _parse_input_list_entries(
-    entries: Sequence[str],
-    default_root_dir: Path,
-) -> list[tuple[Path, str]]:
-    parsed: list[tuple[Path, str]] = []
-    for entry in entries:
-        path = Path(entry).expanduser()
-        if path.suffix.lower() == HOLO_SUFFIX:
-            holo_path = path if path.is_absolute() else default_root_dir / path
-            holo_path = _absolute(holo_path)
-            parsed.append((holo_path.parent, holo_path.stem))
-        else:
-            parsed.append((default_root_dir, entry))
-    return parsed
+def _parse_input_list_entry(entry: str, default_root_dir: Path) -> tuple[Path, str]:
+    path = Path(entry).expanduser()
+    if path.suffix.lower() == HOLO_SUFFIX:
+        holo_path = _absolute(default_root_dir / path)
+        return holo_path.parent, holo_path.stem
+    return default_root_dir, entry
 
 
 def _absolute(path: str | Path) -> Path:
@@ -223,7 +259,9 @@ def _absolute(path: str | Path) -> Path:
 def _validate_holo_file(holo_path: Path) -> None:
     if holo_path.suffix.lower() != HOLO_SUFFIX:
         raise ValueError(f"HOLO input must be a {HOLO_SUFFIX} file:\n{holo_path}")
-    if not holo_path.exists():
-        raise FileNotFoundError(f"HOLO input does not exist:\n{holo_path}")
-    if not holo_path.is_file():
+    try:
+        mode = holo_path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise FileNotFoundError(f"HOLO input does not exist:\n{holo_path}") from exc
+    if not stat.S_ISREG(mode):
         raise ValueError(f"HOLO input must be a file:\n{holo_path}")

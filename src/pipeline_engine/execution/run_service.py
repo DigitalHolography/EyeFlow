@@ -14,7 +14,7 @@ from pathlib import Path
 
 from app_settings import UserSettings, user_settings
 from calculations.compute_backend import optional_cupy_backend
-from input_output import HoloRunLayout, resolve_selected_run_layouts
+from input_output import HoloRunLayout
 from input_output.output_manager import (
     OutputManager, OutputType, output_manager_for_layout, reject_duplicate_destinations,
 )
@@ -22,7 +22,10 @@ from input_output.runs.inputs import (
     ExpandedRunInputs,
     batch_root as infer_batch_root,
     expand_run_inputs,
+    require_run_inputs,
+    resolve_selected_run_inputs,
 )
+from input_output.runs.layout import HoloRunInputs
 from utils.logger import Logger
 
 
@@ -94,7 +97,8 @@ def selectable_pipeline_registry(
 
 def resolve_run_spec(
     *,
-    input_paths: Sequence[Path],
+    input_paths: Sequence[Path] | None = None,
+    discovered_inputs: Sequence[HoloRunInputs] | None = None,
     target_names: Sequence[str],
     pipelines: Iterable[PipelineDescriptor],
     pipeline_options: Mapping[str, Iterable[str]] | None = None,
@@ -132,33 +136,36 @@ def resolve_run_spec(
     }
 
     with Logger.perf_stage("run/input_discovery_validation"):
-        layouts = resolve_selected_run_layouts(input_paths)
+        if (input_paths is None) == (discovered_inputs is None):
+            raise ValueError("Provide either input paths or checked acquisitions.")
+        inputs = (resolve_selected_run_inputs(input_paths) if input_paths is not None
+                  else require_run_inputs(discovered_inputs))
     resolved_output_root = output_root.expanduser().resolve() if output_root is not None else None
     effective_batch_root = (
         batch_root.expanduser().resolve()
         if batch_root is not None
-        else infer_batch_root([layout.holo_path for layout in layouts])
+        else infer_batch_root([item.layout.holo_path for item in inputs])
     )
     with Logger.perf_stage("run/companion_path_snapshot"):
-        requests = tuple(
-            RunRequest(
-                input_layout=layout,
-                hd_h5=layout.hd_h5,
-                dv_h5=layout.dv_h5,
+        requests = []
+        for item in inputs:
+            hd_h5, dv_h5 = item.require()
+            requests.append(RunRequest(
+                input_layout=item.layout,
+                hd_h5=hd_h5,
+                dv_h5=dv_h5,
                 output_manager=output_manager_for_layout(
-                    layout,
+                    item.layout,
                     output_root=resolved_output_root,
                     batch_root=effective_batch_root,
                 ),
-            )
-            for layout in layouts
-        )
+            ))
     reject_duplicate_destinations(
         tuple((request.input_layout, request.output_manager) for request in requests)
     )
     return RunSpec(
         plan=plan,
-        requests=requests,
+        requests=tuple(requests),
         pipeline_options=resolved_options,
         settings=settings,
     )

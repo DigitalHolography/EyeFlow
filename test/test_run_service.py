@@ -535,6 +535,8 @@ class RunServiceTests(unittest.TestCase):
                                  pipelines=[_descriptor()], settings=UserSettings(values={'band_ratio_frequency_scale_hz': 0.0}))
 
     def test_gui_reads_band_ratio_calibration(self) -> None:
+        from input_output.runs.layout import HoloRunLayout
+
         with tempfile.TemporaryDirectory() as temp_dir:
             holo = _write_input(Path(temp_dir))
             progress_controller = SimpleNamespace(reset_run_log=Mock())
@@ -550,7 +552,7 @@ class RunServiceTests(unittest.TestCase):
             })
             app = SimpleNamespace(
                 input_controller=SimpleNamespace(
-                    selected_holo_paths=Mock(return_value=[holo])
+                    run_snapshot=Mock(return_value=((HoloRunLayout.from_holo(holo).inspect_inputs(),), False, 0))
                 ),
                 pipeline_library_controller=SimpleNamespace(
                     selected_target_pipeline_names=Mock(return_value=["sample"]),
@@ -564,7 +566,9 @@ class RunServiceTests(unittest.TestCase):
             controller = RunController.__new__(RunController)
             controller.app = app
 
-            spec = controller._build_run_spec()
+            options = controller._collect_run_options()
+            assert options is not None
+            spec = resolve_run_spec(**options)
 
             self.assertIsNotNone(spec)
             assert spec is not None

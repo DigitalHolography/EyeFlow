@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Collection
 
 import h5py
 import os
@@ -10,6 +11,27 @@ from ..schema import DOPPLER_VIEW_LAYOUT, HOLODOPPLER_LAYOUT, SourceFileLayout
 
 HDF5_SUFFIXES = (".h5", ".hdf5")
 INPUT_LAYOUTS = (HOLODOPPLER_LAYOUT, DOPPLER_VIEW_LAYOUT)
+
+
+@dataclass(frozen=True)
+class HoloRunInputs:
+    """Companion paths checked together for a single acquisition."""
+
+    layout: "HoloRunLayout"
+    hd_h5: Path | None = None
+    dv_h5: Path | None = None
+    errors: tuple[str, ...] = ()
+
+    @property
+    def ready(self) -> bool:
+        return self.hd_h5 is not None and self.dv_h5 is not None and not self.errors
+
+    def require(self) -> tuple[Path, Path]:
+        if self.hd_h5 is None or self.dv_h5 is None or self.errors:
+            raise FileNotFoundError(
+                "Missing required input data for the selected run:\n\n" + "\n\n".join(self.errors)
+            )
+        return self.hd_h5, self.dv_h5
 
 
 @dataclass(frozen=True)
@@ -78,19 +100,34 @@ class HoloRunLayout:
         return self._has_h5(DOPPLER_VIEW_LAYOUT)
 
     def require_inputs(self) -> None:
-        if not self.root_dir.is_dir():
-            raise FileNotFoundError(f"Could not find data folder:\n{self.root_dir}")
+        self.inspect_inputs().require()
+
+    def inspect_inputs(self, child_folders: Collection[str] | None = None) -> HoloRunInputs:
+        """Inspect the acquisition directory once and resolve both companions."""
+        if child_folders is None:
+            try:
+                with os.scandir(self.root_dir) as entries:
+                    expected = {os.path.normcase(self._input_dir(schema).name) for schema in INPUT_LAYOUTS}
+                    child_folders = {
+                        entry.name for entry in entries
+                        if os.path.normcase(entry.name) in expected and entry.is_dir()
+                    }
+            except (FileNotFoundError, NotADirectoryError):
+                return HoloRunInputs(self, errors=(f"Could not find data folder:\n{self.root_dir}",))
+            except OSError as exc:
+                return HoloRunInputs(self, errors=(str(exc),))
+        folders = {os.path.normcase(name) for name in child_folders}
         errors: list[str] = []
+        paths = []
         for schema in INPUT_LAYOUTS:
             try:
-                self._input_h5(schema)
-            except FileNotFoundError as exc:
+                if os.path.normcase(self._input_dir(schema).name) not in folders:
+                    raise self._missing_h5(schema)
+                paths.append(self._input_h5(schema))
+            except OSError as exc:
+                paths.append(None)
                 errors.append(str(exc))
-        if errors:
-            raise FileNotFoundError(
-                "Missing required input data for the selected run:\n\n"
-                + "\n\n".join(errors)
-            )
+        return HoloRunInputs(self, *paths, errors=tuple(errors))
 
     def _run_dir(self, suffix: str) -> Path:
         return self._root_dir / f"{self._stem}_{suffix}"
@@ -111,15 +148,12 @@ class HoloRunLayout:
         return self._h5_dir(schema) / filename
 
     def _input_h5(self, schema: SourceFileLayout) -> Path:
-        files = self._h5_files(schema)
-        if not files:
-            raise FileNotFoundError(
-                f"{schema.label} HDF5 file missing in expected folder:\n"
-                f"{self._h5_dir(schema)}"
-            )
         preferred = self._preferred_h5(schema)
-        if preferred in files:
+        if preferred.is_file() and h5py.is_hdf5(preferred):
             return preferred
+        files = self._h5_files(schema, preferred)
+        if not files:
+            raise self._missing_h5(schema)
         if len(files) == 1:
             return files[0]
         candidates = "\n".join(str(path) for path in files)
@@ -129,6 +163,11 @@ class HoloRunLayout:
             f"Candidates:\n{candidates}"
         )
 
+    def _missing_h5(self, schema: SourceFileLayout) -> FileNotFoundError:
+        return FileNotFoundError(
+            f"{schema.label} HDF5 file missing in expected folder:\n{self._h5_dir(schema)}"
+        )
+
     def _has_h5(self, schema: SourceFileLayout) -> bool:
         try:
             self._input_h5(schema)
@@ -136,12 +175,13 @@ class HoloRunLayout:
             return False
         return True
 
-    def _h5_files(self, schema: SourceFileLayout) -> list[Path]:
+    def _h5_files(self, schema: SourceFileLayout, preferred: Path) -> list[Path]:
         folder = self._h5_dir(schema)
         try:
             with os.scandir(folder) as entries:
                 return sorted(Path(entry.path) for entry in entries
                               if Path(entry.name).suffix.lower() in HDF5_SUFFIXES
+                              and os.path.normcase(entry.name) != os.path.normcase(preferred.name)
                               and entry.is_file() and h5py.is_hdf5(entry.path))
         except (FileNotFoundError, NotADirectoryError):
             return []

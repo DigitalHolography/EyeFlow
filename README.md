@@ -68,6 +68,12 @@ Repeat either action to add more inputs; **Clear** starts over. Selecting a
 `.txt` list replaces the current selection, and adding files/folders replaces
 a previously selected text list.
 
+EyeFlow checks selected acquisitions in the background and updates the HD and
+DV counts as it goes. If you click **Run** while discovery is still in progress,
+you can proceed with the acquisitions that already have both companions or
+cancel the run and keep scanning. Acquisitions with unresolved inputs are
+skipped and reported in the run log.
+
 Folder discovery also works without `.holo` files. Select a run directory such
 as `sample/`, or a parent containing several runs, provided each run directory
 contains matching `sample_HD/` and `sample_DV/` subdirectories. Existing
