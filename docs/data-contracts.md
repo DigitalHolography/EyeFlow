@@ -216,7 +216,7 @@ paths. The primary file is `h5/<stem>_EF.h5` under `<stem>_EF/`. Major roots are
 `/ProcessingMoments`, `/ProcessingBandRatio`, `/ProcessingSpectrograms`,
 `/ProcessingWidth`, `/Segmentation`, and `/Meta`. Every artifact basename starts
 with `<stem>_`; the shared naming helper applies this once. Type directories
-(`png`, `eps`, `avi`, `mp4`, `pdf`, `html`) are created when used. Reports and figures
+(`png`, `gif`, `eps`, `avi`, `mp4`, `pdf`, `html`) are created when used. Reports and figures
 are selected by their producing pipelines; use their code for current page
 layout and artifact lists.
 

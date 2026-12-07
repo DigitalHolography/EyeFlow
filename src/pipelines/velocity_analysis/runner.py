@@ -34,6 +34,7 @@ from .artifacts import (
     export_pulse_pngs,
     export_rotated_mean_pngs,
 )
+from .artifacts.figures.flow_gifs import export_velocity_flow_gifs
 from .artifacts.figures.signal_inputs import temporal_mean_image
 from .models import VelocityAnalysis, VelocitySegmentResult
 from .outputs import (
@@ -50,6 +51,10 @@ from .sources import VelocityAnalysisSourceData, load_velocity_analysis_source_d
 
 
 VELOCITY_ANALYSIS_STATE = "velocity_analysis"
+_SEGMENT_OPTIONS = frozenset({
+    "segments", "segment_velocity_maps", "velocity_profiles", "velocity_profile_analysis",
+    "velocity_profile_fft", "quadrants",
+})
 
 
 def velocity_analysis_graph(*, options=(), selection=None, segments_required=None, pulse_figures=True):
@@ -57,7 +62,8 @@ def velocity_analysis_graph(*, options=(), selection=None, segments_required=Non
         segments_required = _segments_required(selection)
         pulse_figures = _pulse_pngs_required(selection)
     options = set(options)
-    has_segments = bool(options) if segments_required is None else segments_required
+    has_segments = bool(options & _SEGMENT_OPTIONS) if segments_required is None else segments_required
+    flow_gifs = "velocity_flow_gifs" in options
     packed = lambda value, ctx: value
     stages = [StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),))]
     if has_segments:
@@ -87,9 +93,10 @@ def velocity_analysis_graph(*, options=(), selection=None, segments_required=Non
     if has_segments:
         stages.append(StageSpec("segment_figures", _segment_figures, requires=("inputs", "segments"), artifact=True))
         stages.append(StageSpec("signal_figures", _signal_figures, requires=("waveform_inputs",), artifact=True))
-    if pulse_figures:
+    if pulse_figures or flow_gifs:
         stages.append(StageSpec(
-            "pulse_figures", _pulse_figures, requires=("analysis", "waveform_inputs", "continuous"),
+            "pulse_figures", partial(_pulse_figures, pngs=pulse_figures, gifs=flow_gifs),
+            requires=("analysis", "waveform_inputs", "continuous"),
             artifact=True, inputs=(InputUse("hd.moment0ff", InputAccess.SEQUENTIAL, optional=True),),
         ))
     if "segment_velocity_maps" in options:
@@ -209,10 +216,17 @@ def _segment_figures(ctx):
             segments.profile.topology.native.ring_settings, name)
 
 
-def _pulse_figures(ctx):
+def _pulse_figures(ctx, *, pngs=True, gifs=False):
+    if not ctx.output.available:
+        return
     analysis = ctx.dag.require("analysis")
-    with _optional_artifact_export("pulse-analysis PNG"):
-        _export_pulse_pngs(ctx, analysis, analysis.per_beat_result)
+    background = _moment0ff_background(ctx, analysis.velocity.maps.section_mask.shape)
+    if pngs:
+        with _optional_artifact_export("pulse-analysis PNG"):
+            _export_pulse_pngs(ctx, analysis, background)
+    if gifs:
+        with _optional_artifact_export("velocity flow GIF"), _logged_stage("velocity flow GIF export"):
+            export_velocity_flow_gifs(ctx.output, analysis, moment0ff_average=background)
 
 
 def _map_videos(ctx):
@@ -265,14 +279,7 @@ def _segments_required(ctx) -> bool:
         return True
     if ctx.pipeline_scheduled("lowrank_waveform_decomposition"):
         return True
-    if ctx.pipeline_scheduled("velocity_analysis") and {
-        "segments",
-        "segment_velocity_maps",
-        "velocity_profiles",
-        "velocity_profile_analysis",
-        "velocity_profile_fft",
-        "quadrants",
-    } & ctx.options_for("velocity_analysis"):
+    if ctx.pipeline_scheduled("velocity_analysis") and _SEGMENT_OPTIONS & ctx.options_for("velocity_analysis"):
         return True
     if ctx.pipeline_scheduled("waveform_shape_metrics") and {
         "segments",
@@ -478,16 +485,13 @@ def _export_branch_identity_debug(
     )
 
 
-def _export_pulse_pngs(ctx, analysis: VelocityAnalysis, per_beat_result) -> None:
-    if not ctx.output.available:
-        return
+def _export_pulse_pngs(ctx, analysis: VelocityAnalysis, moment0ff_average: np.ndarray | None) -> None:
     with _logged_stage("pulse-analysis PNG export"):
         from input_output.writers.png import REPORT_IMAGES_STATE
 
         report_images = {}
-        moment0ff_average = _moment0ff_background(ctx, analysis.velocity.maps.section_mask.shape)
         export_pulse_pngs(
-            ctx.output, analysis, per_beat_result,
+            ctx.output, analysis, analysis.per_beat_result,
             report_images=report_images, moment0ff_average=moment0ff_average,
         )
         ctx.state.set(REPORT_IMAGES_STATE, report_images)

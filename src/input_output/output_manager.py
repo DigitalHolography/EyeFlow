@@ -16,6 +16,7 @@ from .writers.artifact_names import prefixed_artifact_path
 class OutputType(Enum):
     H5 = "h5"
     PNG = "png"
+    GIF = "gif"
     MP4 = "mp4"
     AVI = "avi"
     PDF = "pdf"

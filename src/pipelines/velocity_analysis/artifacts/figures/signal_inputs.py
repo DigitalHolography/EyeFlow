@@ -17,6 +17,7 @@ class HistogramData:
     vmin: float
     vmax: float
     count_max: float
+    velocity_abs_max: float
 
 
 def display_frequency(values) -> np.ndarray:
@@ -44,7 +45,9 @@ def histogram_matrix(video: np.ndarray, mask: np.ndarray, bins: int = 256) -> Hi
             0.0,
             1.0,
             1.0,
+            0.0,
         )
+    velocity_abs_max = max(abs(vmin), abs(vmax))
     if vmax <= vmin:
         vmax = vmin + 1.0
     counts = np.zeros((bins, video.shape[0]), dtype=np.float32)
@@ -53,7 +56,7 @@ def histogram_matrix(video: np.ndarray, mask: np.ndarray, bins: int = 256) -> Hi
         for offset, frame in enumerate(chunk):
             counts[:, start + offset] = np.histogram(frame[mask], bins=edges)[0]
     count_max = float(np.nanmax(counts))
-    return HistogramData(counts, vmin, vmax, count_max if count_max > 0 else 1.0)
+    return HistogramData(counts, vmin, vmax, count_max if count_max > 0 else 1.0, velocity_abs_max)
 
 
 def temporal_mean_image(video) -> np.ndarray:

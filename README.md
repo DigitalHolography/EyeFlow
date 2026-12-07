@@ -152,7 +152,7 @@ add their own dependencies.
 
 For `sample.holo`, EyeFlow owns `sample/sample_EF/`. A new attempt replaces an
 existing directory before running. The primary result is
-`sample_EF/h5/sample_EF.h5`; artifact directories such as `png`, `avi`, `eps`,
+`sample_EF/h5/sample_EF.h5`; artifact directories such as `png`, `gif`, `avi`, `eps`,
 `pdf`, and `html` are created when needed. The output HDF5 records source files,
 selected targets, resolved execution order/options, version data, and velocity
 semantics.
@@ -162,6 +162,19 @@ Artifact filenames use the acquisition prefix, for example
 avoid adding the prefix twice. To rename artifacts in existing result folders,
 run `python scripts/migrate_artifacts.py path\to\results --dry-run`
 to inspect the changes, then omit `--dry-run` to apply them.
+
+Enable **Velocity flow GIFs** under **Velocity analysis** to export four
+synchronized animations per successful velocity workflow. For CLI runs,
+enable `pipeline_options.velocity_analysis.velocity_flow_gifs` in the JSON
+settings. The files are `v_map.gif`, `histogramVelocityartery.gif`,
+`histogramVelocityvein.gif`, and `AVGflowVideoCombined.gif`, each prefixed
+with the acquisition stem in `gif/moments/` or `gif/bandratio/`.
+
+Each animation spans the recording. The histograms show the distribution of
+signed velocity within the analysis annulus at the displayed time. The map
+uses the same vessel colors as `v_map.png` and a fixed velocity magnitude
+scale. Faster recordings are sampled for GIF playback with acquisition-based
+timing.
 
 Major result families include continuous and per-beat velocity, heartbeat,
 topology/segmentation, cross-section profiles, waveform metrics, spatial-gradient

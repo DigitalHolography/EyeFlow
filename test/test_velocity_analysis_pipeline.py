@@ -253,6 +253,18 @@ def test_maps_stage_collects_ranges_only_when_video_is_available(video_available
 
 
 class VelocityAnalysisPipelineTests(unittest.TestCase):
+    def test_velocity_flow_gifs_are_opt_in_and_do_not_require_segments(self) -> None:
+        load_pipeline_catalog()
+        descriptor = PIPELINE_REGISTRY["velocity_analysis"]
+        option = next(option for option in descriptor.options if option.name == "velocity_flow_gifs")
+        self.assertFalse(option.default_enabled)
+        self.assertFalse(option.requires)
+        stages = analysis_builder.velocity_analysis_graph(
+            options=(option.name,), pulse_figures=False,
+        ).plan().order
+        self.assertIn("pulse_figures", stages)
+        self.assertNotIn("segments", stages)
+
     def test_profile_options_are_disabled_by_default(self) -> None:
         load_pipeline_catalog()
         options = {

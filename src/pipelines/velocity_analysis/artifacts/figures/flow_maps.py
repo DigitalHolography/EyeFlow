@@ -207,16 +207,26 @@ def _flow_rgb(
     velocity_map: np.ndarray | None = None,
 ) -> np.ndarray:
     background = ctx.moment0ff_average
-    background = _rescale(ctx.moment0_average if background is None else background)
-    rgb = np.dstack([background, background, background])
-    value = _velocity_gradient_values(velocity_avg, ctx.section_mask, velocity_map)
-    artery_color = _matlab_vessel_colormap("artery")(value)[..., :3]
-    vein_color = _matlab_vessel_colormap("vein")(value)[..., :3]
-    vessel_color = _matlab_vessel_colormap("av")(value)[..., :3]
-    mask_av = ctx.artery_mask & ctx.vein_mask
-    artery_only = ctx.artery_mask & ~mask_av
-    vein_only = ctx.vein_mask & ~mask_av
-    rgb[artery_only] = artery_color[artery_only]
-    rgb[vein_only] = vein_color[vein_only]
-    rgb[mask_av] = vessel_color[mask_av]
-    return np.clip(rgb, 0, 1)
+    render = _flow_map_renderer(
+        ctx.artery_mask, ctx.vein_mask, ctx.moment0_average if background is None else background,
+    )
+    return render(_velocity_gradient_values(velocity_avg, ctx.section_mask, velocity_map))
+
+
+def _flow_map_renderer(artery_mask, vein_mask, background):
+    gray = _rescale(background)
+    background_rgb = np.repeat(gray[..., None], 3, axis=-1)
+    overlap = artery_mask & vein_mask
+    regions = (
+        (artery_mask & ~overlap, _matlab_vessel_colormap("artery")),
+        (vein_mask & ~overlap, _matlab_vessel_colormap("vein")),
+        (overlap, _matlab_vessel_colormap("av")),
+    )
+
+    def render(normalized_velocity):
+        rgb = background_rgb.copy()
+        for mask, colormap in regions:
+            rgb[mask] = colormap(normalized_velocity[mask])[..., :3]
+        return np.clip(rgb, 0, 1)
+
+    return render
