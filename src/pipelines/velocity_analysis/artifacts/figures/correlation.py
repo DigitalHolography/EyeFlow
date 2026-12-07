@@ -15,6 +15,7 @@ from calculations.blood_flow_velocity.signal_analysis.spectrum import (
 from plotting.article import DIAGNOSTIC_ARTICLE_STYLE as STYLE
 from plotting.formatting import add_legend
 from input_output.writers.png import FigureArtifactWriter as FigureWriter
+from utils.logger import Logger
 
 from .common import (
     PulseFigureContext,
@@ -34,7 +35,19 @@ def _export_correlation_plots(writer: FigureWriter, ctx: PulseFigureContext) -> 
         _vector(ctx.velocity.continuous("vein"))
     )
     if artery.size != vein.size or artery.size < 3:
-        _log(ctx, "Skipping arterial/venous correlation PNGs; signals are incompatible.")
+        _log(ctx, "Skipping arterial/venous correlation PNGs because the signals are incompatible.")
+        return []
+    issues = []
+    for name, values in (("artery", artery), ("vein", vein)):
+        finite = values[np.isfinite(values)]
+        if finite.size == 0:
+            issues.append(f"the {name} velocity signal has no finite samples")
+        elif np.all(finite == finite[0]):
+            issues.append(f"the {name} velocity signal has no variation")
+    if issues:
+        Logger.log_warning(
+            f"Skipping arterial/venous correlation and transfer PNGs because {' and '.join(issues)}."
+        )
         return []
     analysis = paired_spectrum_analysis(
         artery,

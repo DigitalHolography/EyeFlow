@@ -36,6 +36,8 @@ from pipelines.velocity.runner import _log_cardiac_cycle_warnings, detect_veloci
 from pipelines.velocity.signal_processing import build_velocity
 from pipelines.velocity_analysis import runner as velocity_analysis_runner
 from pipelines.velocity_analysis.analysis.filtering import lowpass_velocity_signals
+from pipelines.velocity_analysis.artifacts.figures import correlation, export
+from utils.logger import Logger
 
 
 class RetinalVelocityTests(unittest.TestCase):
@@ -242,6 +244,76 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
             np.testing.assert_array_equal(durations[()], output[duration_path][()])
         else:
             assert "ProcessingMoments" not in output
+
+
+@pytest.mark.parametrize(("has_artery", "has_vein", "has_disc"), [
+    (True, False, True),
+    (False, False, True),
+    (True, True, False),
+])
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_velocity_logs_empty_dopplerview_masks_and_skips_paired_plots(
+    tmp_path, inline_output_service, monkeypatch, has_artery, has_vein, has_disc,
+):
+    hd_path = tmp_path / "HD.h5"
+    dv_path = tmp_path / "DV.h5"
+    artery = np.zeros((40, 40), dtype=bool)
+    artery[18:23, 26:33] = has_artery
+    vein = np.zeros_like(artery)
+    vein[18:23, 7:14] = has_vein
+    disc = np.zeros_like(artery)
+    disc[18:23, 18:23] = True
+    low = np.ones((32, *artery.shape), dtype=np.float32)
+    high = 2 * low
+    high[:, 20, 29] = 5 + np.sin(np.arange(low.shape[0]) / 4)
+    with h5py.File(hd_path, "w") as hd:
+        hd["HD_parameters"] = json.dumps({
+            "sampling_freq": 100, "batch_stride": 1, "pixel_pitch": [20e-6, 20e-6],
+        })
+        hd["moment0"] = hd[HD_BAND_LF_PATH] = low
+        hd["moment2"] = high**2
+        hd[HD_BAND_HF_PATH] = high
+    with h5py.File(dv_path, "w") as dv:
+        dv[DV_ARTERY_MASK_PATH] = artery
+        dv[DV_VEIN_MASK_PATH] = vein
+        if has_disc:
+            dv["segmentation/OpticDisc/mask"] = disc
+
+    catalog, _ = load_pipeline_catalog()
+    names = {"velocity", "topology_core", "velocity_analysis"}
+    monkeypatch.setattr(export, "EXPORTERS", (correlation._export_correlation_plots,))
+    messages = []
+    with Logger.capture_messages(messages.append):
+        path = run_pipelines_to_output(
+            output_manager=OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.holo")),
+            pipelines=[entry for entry in catalog if entry.name in names],
+            pipeline_options={"velocity_analysis": ()},
+            holodoppler_h5=hd_path,
+            dopplerview_h5=dv_path,
+            settings=UserSettings(values={"velocity_estimation_method": "both"}),
+        )
+
+    for vessel, present in (("artery", has_artery), ("vein", has_vein)):
+        mask_warning = f"DopplerView {vessel} mask is empty."
+        warnings = [message for message in messages if mask_warning in message]
+        assert len(warnings) == (0 if present else 1)
+        assert all(message.startswith("[WARNING]") for message in warnings)
+    skipped = [
+        message for message in messages if "Skipping arterial/venous correlation and transfer PNGs" in message
+    ]
+    assert len(skipped) == 2
+    assert all("the vein velocity signal has no finite samples" in message for message in skipped)
+    if not has_artery:
+        assert all("the artery velocity signal has no finite samples" in message for message in skipped)
+    assert not any("Failed pulse PNG exporter" in message for message in messages)
+
+    schema = EyeFlowOutputPaths.active()
+    with h5py.File(path) as output:
+        for root in ("ProcessingMoments", "ProcessingBandRatio"):
+            artery_signal = output[processing_path(schema.analysis.retinal_artery_velocity_signal, root)][:]
+            vein_signal = output[processing_path(schema.analysis.retinal_vein_velocity_signal, root)][:]
+            assert np.isfinite(artery_signal).all() if has_artery else np.isnan(artery_signal).all()
+            assert np.isnan(vein_signal).all()
 
 
 def test_band_ratio_publishes_signed_rms_velocity_products(tmp_path, inline_output_service, monkeypatch):

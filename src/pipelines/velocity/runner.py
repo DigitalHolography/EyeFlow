@@ -56,6 +56,15 @@ def _inputs(ctx):
     reference = next((sources[method] for method in methods if method in sources), None)
     if reference is None:
         raise RuntimeError(f"No selected velocity workflow has usable inputs: {failures}")
+    vessels = reference.segmentation.vessels
+    native_vein = vessels.velocity_background_vein
+    if native_vein is None:
+        native_vein = vessels.vein
+    for name, mask in (("artery", vessels.artery), ("vein", native_vein)):
+        if not np.any(mask):
+            Logger.log_warning(
+                f"DopplerView {name} mask is empty. Velocity measurements for this vessel are unavailable."
+            )
     ctx.dag.handoff("inputs", (
         {method: InvocationResource(source) for method, source in sources.items()},
         failures, _source_shape(reference),
