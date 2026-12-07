@@ -165,11 +165,35 @@ publish velocity products. The two velocity estimators use different inputs:
 
 Both use Telea to fill a mask derived from the vessel support and convert
 the signed RMS difference to **physical velocity in mm/s**. Moments dilates
-the support and BandRatio erodes it, both with EyeFlow's default radius of
-2 pixels. Unfilled finite pixels retain their measured frequency. BandRatio's
-vessel averages use the original measurement masks, so unfilled vessel pixels
-contribute zero to the corrected signal. An empty eroded mask yields zero
-correction throughout.
+the support with a 2-pixel disk. BandRatio erodes that dilated mask with a
+1-pixel disk, keeping the vessels within the fill and leaving a 1-pixel
+margin along straight edges. BandRatio provenance records both the initial
+dilation radius and the erosion radius. Unfilled finite pixels retain their
+measured frequency. Vessel averages use the original measurement masks.
+
+The shared `/Segmentation/Artery` and `/Segmentation/Vein` groups each store
+one `Inner_bkg` shared by both BandRatio corrections and one `Outer_bkg`
+from Doppler moments. These maps are
+available whenever the corresponding inputs yield a reconstruction.
+Each is a losslessly compressed float32 image in lower-left `(x, y)` order,
+with time-averaged reconstructed RMS frequency in Hz inside the corresponding
+vessel's footprint and NaN elsewhere.
+
+BandRatio uses the same per-frame inner background for its signed RMS
+correction and the simple difference between measured and background frequency.
+It publishes the signed RMS mean velocity map as `VelocityAverageMasked` and
+the simple map as `VelocityAverageMasked_simple`. The raw and filtered
+continuous and per-beat signals use their usual names for signed RMS and the
+`_simple` suffix for linear subtraction. Both corrections use the same spatial
+sampling, continuous low-pass filter, beat boundaries, and per-beat harmonic
+settings. Segment outputs require segment analysis.
+
+When selected, Waveform Shape Metrics, Absolute Waveform Metrics, and Low-Rank
+Waveform Decomposition process both filtered BandRatio corrections. Under
+`/ProcessingBandRatio/Metrics`, the original groups use signed RMS and the
+groups with `_simple` appended use linear subtraction. Each group uses its
+corresponding filtered per-beat signals for `raw` metrics and the harmonically
+limited versions of those signals for `bandlimited` metrics.
 
 BandRatio scales each frame's unmasked background peak to 1000 for Telea,
 then restores Hz before checking the fill and computing velocity. This limits

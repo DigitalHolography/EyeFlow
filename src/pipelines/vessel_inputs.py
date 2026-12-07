@@ -38,6 +38,7 @@ def load_retinal_source_data(
     vessels = replace(
         segmentation.vessels,
         vein=np.zeros_like(segmentation.vessels.vein, dtype=bool),
+        velocity_background_vein=segmentation.vessels.vein,
     )
     return replace(source, segmentation=replace(segmentation, vessels=vessels))
 

@@ -36,6 +36,8 @@ class RetinalVelocityMaps:
     delta_frms_average: np.ndarray
     section_mask: np.ndarray
     background_reconstruction_mask: np.ndarray | None = None
+    velocity_simple: np.ndarray | None = None
+    velocity_average_simple: np.ndarray | None = None
 
     @property
     def background_average(self) -> np.ndarray:
@@ -56,6 +58,7 @@ class VesselVelocitySignals:
     frms: np.ndarray
     frms_background: np.ndarray
     delta_frms: np.ndarray
+    velocity_simple: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,7 @@ class VesselVelocity:
 
     signals: VesselVelocitySignals
     velocity_filtered: np.ndarray
+    velocity_simple_filtered: np.ndarray | None = None
 
     def continuous(self, *, raw: bool = False) -> np.ndarray:
         return self.signals.velocity if raw else self.velocity_filtered
@@ -90,6 +94,10 @@ class VesselVelocity:
     @property
     def delta_frms(self) -> np.ndarray:
         return self.signals.delta_frms
+
+    @property
+    def velocity_simple(self) -> np.ndarray | None:
+        return self.signals.velocity_simple
 
 
 @dataclass(frozen=True)

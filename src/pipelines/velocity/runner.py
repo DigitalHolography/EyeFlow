@@ -29,7 +29,7 @@ from velocity_calibration import physical_velocity_provenance
 
 from .estimation import estimate_retinal_velocity
 from .models import RetinalVelocity, RetinalVelocityData, VelocityWorkflows
-from .outputs import pack_velocity_outputs
+from .outputs import pack_velocity_outputs, pack_vessel_background_outputs
 from .signal_processing import build_velocity, DEFAULT_VELOCITY_SIGNAL_LOWPASS_HZ
 
 VELOCITY_STATE = "velocity"
@@ -41,14 +41,17 @@ def _inputs(ctx):
     sources = {}
     failures = {}
     methods = ctx.velocity_workflows
-    for method in dict.fromkeys((*methods, "doppler_moments")):
+    for method in dict.fromkeys((*methods, *VELOCITY_WORKFLOW_ROOTS)):
         method_ctx = copy(ctx)
         method_ctx.velocity_estimation_method = method
         try:
             sources[method] = load_vessel_topology_inputs(method_ctx)
         except Exception as exc:  # noqa: BLE001 - isolate a failed scientific workflow
             failures[method] = str(exc)
-            Logger.log_warning(f"Skipping {method}: {exc}")
+            if method in methods or method == "doppler_moments":
+                Logger.log_warning(f"Skipping {method}: {exc}")
+            else:
+                Logger.log_debug(f"Shared background for {method} unavailable: {exc}")
 
     reference = next((sources[method] for method in methods if method in sources), None)
     if reference is None:
@@ -60,6 +63,8 @@ def _inputs(ctx):
 
 
 def _estimates(ctx):
+    from pipelines.velocity_analysis.runner import _segments_required
+
     sources, initial_failures, reference_shape = ctx.dag.require("inputs")
     failures = dict(initial_failures)
     estimates = {}
@@ -85,6 +90,9 @@ def _estimates(ctx):
                 optic_disc_center=segmentation.optic_disc.center,
                 retain_velocity_video=retain_video,
                 velocity_video_allocator=allocator,
+                retain_simple_velocity_video=(
+                    retain_video and method == "frequency_bands" and _segments_required(ctx)
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - isolate a failed scientific workflow
             failures[method] = str(exc)
@@ -178,6 +186,14 @@ def _publish(ctx):
             variants.append(variant)
     if not variants:
         raise RuntimeError(f"No selected velocity workflow completed: {failures}")
+    sources, _, _ = ctx.dag.require("inputs")
+    estimates, _ = ctx.dag.require("estimates")
+    background_outputs = {}
+    for method, estimate in estimates.items():
+        background_outputs.update(
+            pack_vessel_background_outputs(estimate, sources[method].segmentation.vessels)
+        )
+    ctx.dag.handoff("background_outputs", background_outputs)
     results = {variant.name: variant.state[VELOCITY_STATE] for variant in variants}
     ctx.state.set(VELOCITY_WORKFLOWS_STATE, VelocityWorkflows(
         moments=results.get("doppler_moments"),
@@ -203,14 +219,18 @@ def velocity_graph(*, options=()):
             InputUse("hd.moment2", InputAccess.SEQUENTIAL, optional=True, when="frequency_bands"),
             InputUse("hd.band_low", InputAccess.SEQUENTIAL, when="frequency_bands"),
             InputUse("hd.band_high", InputAccess.SEQUENTIAL, when="frequency_bands"),
+            InputUse("hd.band_low", InputAccess.SEQUENTIAL, optional=True, when="doppler_moments"),
+            InputUse("hd.band_high", InputAccess.SEQUENTIAL, optional=True, when="doppler_moments"),
         )),
         StageSpec("cardiac_timing", _cardiac_timing, requires=("inputs", "estimates"),
                   products=(ProductSpec("cardiac_timing"),)),
         StageSpec("cardiac_cycles", _cycles, requires=("inputs", "estimates", "cardiac_timing"),
                   products=(ProductSpec("workflows"),)),
-        StageSpec("publish", _publish, requires=("workflows",), products=tuple(
-            ProductSpec(method + "_outputs", pack=lambda value, ctx: value, optional=True)
-            for method in VELOCITY_WORKFLOW_ROOTS)),
+        StageSpec("publish", _publish, requires=("inputs", "estimates", "workflows"), products=(
+            ProductSpec("background_outputs", pack=lambda value, ctx: value),
+            *(ProductSpec(method + "_outputs", pack=lambda value, ctx: value, optional=True)
+              for method in VELOCITY_WORKFLOW_ROOTS),
+        )),
     ))
 
 

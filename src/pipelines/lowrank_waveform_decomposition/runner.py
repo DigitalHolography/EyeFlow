@@ -7,6 +7,7 @@ from data_manager import InvocationResource
 from pipeline_engine import ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 from pipelines.velocity_analysis import velocity_analysis
+from pipelines.velocity_analysis.outputs.paths import waveform_metric_output_paths
 
 from .outputs import pack_lowrank_waveform_decomposition_outputs
 
@@ -21,10 +22,13 @@ def _inputs(ctx):
 
 def _decompose(quadrants, ctx):
     analysis, values = ctx.dag.require("inputs")
-    outputs = pack_lowrank_waveform_decomposition_outputs(values,
-        include_global=not quadrants, include_quadrants=quadrants,
-        artery_segments=analysis.artery_segments if quadrants else None,
-        vein_segments=analysis.vein_segments if quadrants else None)
+    outputs = {}
+    for paths in waveform_metric_output_paths(values):
+        outputs.update(pack_lowrank_waveform_decomposition_outputs(
+            values, output_paths=paths, include_global=not quadrants, include_quadrants=quadrants,
+            artery_segments=analysis.artery_segments if quadrants else None,
+            vein_segments=analysis.vein_segments if quadrants else None,
+        ))
     outputs = ctx.dag.handoff("quadrants" if quadrants else "metrics", outputs)
     ctx.state.set(LOWRANK_WAVEFORM_OUTPUTS_STATE,
         {**ctx.state.get(LOWRANK_WAVEFORM_OUTPUTS_STATE, {}), **outputs})

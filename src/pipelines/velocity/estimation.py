@@ -11,7 +11,6 @@ from os import cpu_count
 from time import perf_counter
 
 import numpy as np
-from scipy import ndimage as ndi
 
 from calculations.topology import annulus_mask
 from input_output.schema import HD_BAND_HF_PATH, HD_BAND_LF_PATH, ImageMaps
@@ -26,6 +25,7 @@ from velocity_calibration import (
     validate_band_ratio_frequency_scale_hz,
 )
 
+from .background_masks import dilate_background_mask, erode_background_mask
 from .models import (
     RetinalVelocityData,
     RetinalVelocityMaps,
@@ -40,6 +40,7 @@ FREQUENCY_BANDS_METHOD = "frequency_bands"
 FREQUENCY_BAND_LF_PATH = f"/{HD_BAND_LF_PATH}"
 FREQUENCY_BAND_HF_PATH = f"/{HD_BAND_HF_PATH}"
 DEFAULT_BACKGROUND_MASK_RADIUS_PX = 2
+_BAND_BACKGROUND_EROSION_RADIUS_PX = 1
 INPAINTING_RADIUS = 5
 _BAND_TELEA_WORKING_PEAK = 1000.0
 _BACKGROUND_RANGE_TOLERANCE_FRACTION = 0.05
@@ -129,6 +130,7 @@ class _VelocityResultAccumulator:
         vein_mask: np.ndarray,
         retain_velocity_video: bool,
         velocity_video_allocator: VelocityVideoAllocator | None,
+        is_band_ratio: bool,
     ) -> _VelocityResultAccumulator:
         spatial_shape = section_mask.shape
         averages = {
@@ -155,16 +157,13 @@ class _VelocityResultAccumulator:
                 "vein_delta_frms",
             )
         }
+        if is_band_ratio:
+            for vessel in ("artery", "vein"):
+                signals[f"{vessel}_velocity_simple"] = np.full(frame_count, np.nan, dtype=np.float32)
         video_shape = (frame_count, *spatial_shape)
         video = None
         if retain_velocity_video:
-            video = (
-                velocity_video_allocator(video_shape)
-                if velocity_video_allocator is not None
-                else np.empty(video_shape, dtype=np.float32)
-            )
-            if video.shape != video_shape or video.dtype != np.float32 or not video.flags.writeable:
-                raise ValueError("Velocity video storage must be a writable float32 (frame, y, x) array.")
+            video = _allocate_velocity_video(video_shape, velocity_video_allocator)
         return cls(
             frame_count=frame_count,
             section_mask=section_mask,
@@ -181,6 +180,7 @@ class _VelocityResultAccumulator:
         background_frequency: np.ndarray,
         corrected_frequency: np.ndarray,
         velocity: np.ndarray,
+        simple_velocity: np.ndarray | None,
     ) -> None:
         frame_slice = chunk.frame_slice
         if self.velocity_video is not None:
@@ -201,12 +201,17 @@ class _VelocityResultAccumulator:
             background_frequency,
             self.artery_section | self.vein_section,
         )
+        if simple_velocity is not None:
+            for vessel, mask in (("artery", self.artery_section), ("vein", self.vein_section)):
+                self.signals[f"{vessel}_velocity_simple"][frame_slice] = _masked_signal(simple_velocity, mask)
 
     def build_result(
         self,
         *,
         background_reconstruction_mask: np.ndarray,
         provenance: Mapping[str, object],
+        velocity_simple: np.ndarray | None,
+        velocity_average_simple: np.ndarray | None,
     ) -> RetinalVelocityData:
         return RetinalVelocityData(
             maps=RetinalVelocityMaps(
@@ -219,6 +224,8 @@ class _VelocityResultAccumulator:
                 delta_frms_average=self._average("delta_frms"),
                 section_mask=self.section_mask,
                 background_reconstruction_mask=background_reconstruction_mask,
+                velocity_simple=velocity_simple,
+                velocity_average_simple=velocity_average_simple,
             ),
             artery=self._vessel_signals("artery"),
             vein=self._vessel_signals("vein"),
@@ -236,7 +243,15 @@ class _VelocityResultAccumulator:
             frms=self.signals[f"{vessel}_frms"],
             frms_background=self.signals[f"{vessel}_frms_background"],
             delta_frms=self.signals[f"{vessel}_delta_frms"],
+            velocity_simple=self.signals.get(f"{vessel}_velocity_simple"),
         )
+
+
+def _allocate_velocity_video(shape, allocator: VelocityVideoAllocator | None) -> np.ndarray:
+    video = allocator(shape) if allocator is not None else np.empty(shape, dtype=np.float32)
+    if video.shape != shape or video.dtype != np.float32 or not video.flags.writeable:
+        raise ValueError("Velocity video storage must be a writable float32 (frame, y, x) array.")
+    return video
 
 
 def resolve_velocity_estimator_inputs(
@@ -488,8 +503,8 @@ def _doppler_frequency_to_velocity_mm_s(
 def _prepare_velocity_workflow(
     inputs: VelocityEstimatorInputs,
     *,
-    background_exclusion_mask: np.ndarray,
-    local_background_dist: int,
+    dilated_background_mask: np.ndarray,
+    dilation_radius: int,
 ) -> _PreparedVelocityWorkflow:
     """Prepare the background region and select the operations for a method."""
 
@@ -500,18 +515,16 @@ def _prepare_velocity_workflow(
 def _prepare_doppler_moments_workflow(
     inputs: DopplerMomentsEstimatorInputs,
     *,
-    background_exclusion_mask: np.ndarray,
-    local_background_dist: int,
+    dilated_background_mask: np.ndarray,
+    dilation_radius: int,
 ) -> _PreparedVelocityWorkflow:
-    radius = int(local_background_dist)
-    mask = ndi.binary_dilation(background_exclusion_mask, structure=_disk_footprint(radius))
-    _log_telea_mask(mask, operation="dilation", radius=radius)
+    _log_telea_mask(dilated_background_mask, mask_geometry=f"{dilation_radius} px dilation")
     return _PreparedVelocityWorkflow(
-        reconstruction_mask=mask,
-        reconstruct_background=partial(_reconstruct_background, mask=mask),
+        reconstruction_mask=dilated_background_mask,
+        reconstruct_background=partial(_reconstruct_background, mask=dilated_background_mask),
         remove_background=_signed_rms_difference,
         convert_velocity=_doppler_frequency_to_velocity_mm_s,
-        correction_provenance=_telea_provenance(operation="dilation", radius=radius),
+        correction_provenance=_telea_provenance(operation="dilation", radius=dilation_radius),
     )
 
 
@@ -519,16 +532,14 @@ def _prepare_doppler_moments_workflow(
 def _prepare_frequency_bands_workflow(
     inputs: FrequencyBandsEstimatorInputs,
     *,
-    background_exclusion_mask: np.ndarray,
-    local_background_dist: int,
+    dilated_background_mask: np.ndarray,
+    dilation_radius: int,
 ) -> _PreparedVelocityWorkflow:
-    radius = int(local_background_dist)
-    mask = ndi.binary_erosion(background_exclusion_mask, structure=_disk_footprint(radius))
-    if np.any(background_exclusion_mask) and not np.any(mask):
-        Logger.log_warning(
-            f"BandRatio background erosion at radius {radius} px left no pixels to inpaint."
-        )
-    _log_telea_mask(mask, operation="erosion", radius=radius)
+    erosion_radius = min(dilation_radius, _BAND_BACKGROUND_EROSION_RADIUS_PX)
+    mask = erode_background_mask(dilated_background_mask, erosion_radius)
+    _log_telea_mask(
+        mask, mask_geometry=f"{dilation_radius} px dilation and {erosion_radius} px erosion",
+    )
     return _PreparedVelocityWorkflow(
         reconstruction_mask=mask,
         reconstruct_background=partial(
@@ -537,16 +548,17 @@ def _prepare_frequency_bands_workflow(
         remove_background=_signed_rms_difference,
         convert_velocity=_doppler_frequency_to_velocity_mm_s,
         correction_provenance={
-            **_telea_provenance(operation="erosion", radius=radius),
+            **_telea_provenance(operation="erosion", radius=erosion_radius),
+            "velocity_background_mask_dilation_radius_px": dilation_radius,
             "velocity_inpainting_working_peak": _BAND_TELEA_WORKING_PEAK,
         },
     )
 
 
-def _log_telea_mask(mask: np.ndarray, *, operation: str, radius: int) -> None:
+def _log_telea_mask(mask: np.ndarray, *, mask_geometry: str) -> None:
     Logger.log(
         f"Velocity background inpainting uses OpenCV Telea on {np.count_nonzero(mask)} pixels "
-        f"after {operation} at radius {radius} px."
+        f"after {mask_geometry}."
     )
 
 
@@ -575,8 +587,9 @@ def estimate_retinal_velocity(
     band_ratio_frequency_scale_hz: float = DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
     retain_velocity_video: bool = True,
     velocity_video_allocator: VelocityVideoAllocator | None = None,
+    retain_simple_velocity_video: bool = False,
 ) -> RetinalVelocityData:
-    """Reconstruct background, correct frequency, and estimate velocity in chunks."""
+    """Estimate velocity in chunks using ``local_background_dist`` as the dilation radius."""
 
     inputs = resolve_velocity_estimator_inputs(
         image_maps,
@@ -588,6 +601,8 @@ def estimate_retinal_velocity(
     artery, vein, background_exclusion = _velocity_masks(
         artery_mask, vein_mask, background_mask, spatial_shape,
     )
+    dilation_radius = int(local_background_dist)
+    dilated_background_mask = dilate_background_mask(background_exclusion, dilation_radius)
 
     Logger.log(
         f"Velocity estimator uses {SCRATCH_FRAME_CHUNK_SIZE}-frame chunks "
@@ -595,8 +610,8 @@ def estimate_retinal_velocity(
     )
     workflow = _prepare_velocity_workflow(
         inputs,
-        background_exclusion_mask=background_exclusion,
-        local_background_dist=local_background_dist,
+        dilated_background_mask=dilated_background_mask,
+        dilation_radius=dilation_radius,
     )
     section_mask = annulus_mask(
         spatial_shape,
@@ -604,6 +619,7 @@ def estimate_retinal_velocity(
         section_inner_radius_frac,
         section_outer_radius_frac,
     )
+    is_band_ratio = isinstance(inputs, FrequencyBandsEstimatorInputs)
     accumulator = _VelocityResultAccumulator.create(
         frame_count=frame_count,
         section_mask=section_mask,
@@ -611,7 +627,11 @@ def estimate_retinal_velocity(
         vein_mask=vein,
         retain_velocity_video=retain_velocity_video,
         velocity_video_allocator=velocity_video_allocator,
+        is_band_ratio=is_band_ratio,
     )
+    simple_video = None
+    if is_band_ratio and retain_simple_velocity_video:
+        simple_video = _allocate_velocity_video((frame_count, height, width), velocity_video_allocator)
 
     diagnostic_counts: Counter[str] = Counter()
     repaired_frames = np.zeros(frame_count, dtype=bool)
@@ -624,7 +644,14 @@ def estimate_retinal_velocity(
         background = workflow.reconstruct_background(frequency_hz)
         corrected_hz = workflow.remove_background(frequency_hz, background.frequency_hz)
         velocity = workflow.convert_velocity(corrected_hz, laser_wavelength, numerical_aperture)
-        accumulator.update(chunk, background.frequency_hz, corrected_hz, velocity)
+        simple_velocity = None
+        if is_band_ratio:
+            simple_velocity = workflow.convert_velocity(
+                frequency_hz - background.frequency_hz, laser_wavelength, numerical_aperture,
+            )
+            if simple_video is not None:
+                simple_video[chunk.frame_slice] = simple_velocity
+        accumulator.update(chunk, background.frequency_hz, corrected_hz, velocity, simple_velocity)
         repaired_frames[chunk.frame_slice] = background.repaired_frames
         diagnostic_counts.update(chunk.diagnostic_counts)
 
@@ -653,9 +680,18 @@ def estimate_retinal_velocity(
         numerical_aperture=numerical_aperture,
     )
     provenance.update(workflow.correction_provenance)
+    simple_average = None
+    if is_band_ratio:
+        # Linearity lets the comparison map reuse the unrounded frequency sums.
+        summed_delta = accumulator.averages["frms"] - accumulator.averages["frms_background"]
+        simple_average = workflow.convert_velocity(
+            summed_delta / max(frame_count, 1), laser_wavelength, numerical_aperture,
+        )
     return accumulator.build_result(
         background_reconstruction_mask=workflow.reconstruction_mask,
         provenance=provenance,
+        velocity_simple=simple_video,
+        velocity_average_simple=simple_average,
     )
 
 
@@ -950,16 +986,6 @@ def _signed_rms_difference(
         difference64 = np.square(foreground64) - np.square(background64)
         delta64 = np.sign(difference64) * np.sqrt(np.abs(difference64))
     return delta64.astype(np.float32, copy=False)
-
-
-def _disk_footprint(radius: int) -> np.ndarray:
-    try:
-        from skimage.morphology import disk
-    except ModuleNotFoundError as exc:
-        raise ImportError(
-            "Retinal velocity estimation requires scikit-image."
-        ) from exc
-    return disk(radius)
 
 
 def _masked_signal(velocity_map: np.ndarray, mask: np.ndarray) -> np.ndarray:

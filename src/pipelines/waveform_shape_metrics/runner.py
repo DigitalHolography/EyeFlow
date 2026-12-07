@@ -7,6 +7,7 @@ from data_manager import InvocationResource
 from pipeline_engine import ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 from pipelines.velocity_analysis import velocity_analysis
+from pipelines.velocity_analysis.outputs.paths import waveform_metric_output_paths
 
 from .outputs import pack_waveform_shape_outputs
 from .metrics.quadrants import pack_quadrant_metrics
@@ -25,11 +26,13 @@ def _selected_metrics(values, ctx):
 
 def _metrics(branch, ctx):
     analysis, values = ctx.dag.require("inputs")
-    computed = pack_waveform_shape_outputs(
-        values, analysis.source_data, analysis.artery_segments, analysis.vein_segments,
-        include_segments=branch == "segment_metrics",
-        include_global=branch == "global_metrics", include_quadrants=False,
-    )
+    computed = {}
+    for paths in waveform_metric_output_paths(values):
+        computed.update(pack_waveform_shape_outputs(
+            values, analysis.source_data, analysis.artery_segments, analysis.vein_segments,
+            output_paths=paths, include_segments=branch == "segment_metrics",
+            include_global=branch == "global_metrics", include_quadrants=False,
+        ))
     computed = ctx.dag.handoff(branch, computed)
     ctx.state.set("waveform_shape_metric_outputs", {
         **ctx.state.get("waveform_shape_metric_outputs", {}),
@@ -40,7 +43,9 @@ def _metrics(branch, ctx):
 def _quadrants(ctx):
     analysis, inputs = ctx.dag.require("inputs")
     values = {**inputs, **ctx.dag.require("global_metrics"), **ctx.dag.require("segment_metrics")}
-    outputs = pack_quadrant_metrics(values, analysis.artery_segments, analysis.vein_segments)
+    outputs = {}
+    for paths in waveform_metric_output_paths(inputs):
+        outputs.update(pack_quadrant_metrics(values, analysis.artery_segments, analysis.vein_segments, paths))
     outputs = ctx.dag.handoff("quadrants", outputs)
     ctx.state.set("waveform_shape_metric_outputs", {**ctx.state["waveform_shape_metric_outputs"], **outputs})
 

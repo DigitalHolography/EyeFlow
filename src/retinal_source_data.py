@@ -80,7 +80,8 @@ class VesselMasks:
     """Aligned DopplerView vessel masks used by retinal analysis.
 
     ``velocity_background`` may retain the original combined vessel support
-    when a vessel is intentionally disabled for measurement.
+    when a vessel is intentionally disabled for measurement. In that case,
+    ``velocity_background_vein`` preserves the native vein mask separately.
     """
 
     artery: np.ndarray
@@ -89,6 +90,7 @@ class VesselMasks:
     velocity_background: np.ndarray | None = None
     retinal_vessel_mask: np.ndarray | None = None
     choroid_vessel_mask: np.ndarray | None = None
+    velocity_background_vein: np.ndarray | None = None
 
 
 @dataclass(frozen=True)

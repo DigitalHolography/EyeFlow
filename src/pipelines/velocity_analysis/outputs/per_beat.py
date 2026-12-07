@@ -5,13 +5,70 @@ import numpy as np
 from calculations.blood_flow_velocity import PerBeatAnalysisResult
 from calculations.blood_flow_velocity.signal_analysis.per_beat.segments import (
     SEGMENT_PER_BEAT_DIM_DESC,
+    per_beat_segment_analysis,
 )
+from calculations.blood_flow_velocity.signal_analysis.per_beat.signal import per_beat_signal_analysis
 from input_output.schema import EyeFlowOutputPaths, VelocityPerBeatOutputPaths
+from input_output.schema.eyeflow_output import band_ratio_simple_velocity_path
 from pipelines.velocity.models import RetinalVelocity
 from pipelines.velocity.outputs import metric_data, metric_value
 from pipelines.velocity.semantics import velocity_dataset_attrs
 
 from .paths import resolve_output_paths
+
+
+def pack_simple_per_beat_outputs(analysis, primary_outputs) -> dict[str, object]:
+    """Pack simple waveforms with the same beat boundaries and harmonic settings."""
+    schema = EyeFlowOutputPaths.active()
+    result = analysis.per_beat_result
+    outputs = {}
+    for vessel, segments, raw_paths, filtered_paths in (
+        (analysis.velocity.artery, analysis.artery_segments,
+         schema.artery_per_beat, schema.artery_per_beat_filtered),
+        (analysis.velocity.vein, analysis.vein_segments,
+         schema.vein_per_beat, schema.vein_per_beat_filtered),
+    ):
+        for paths, signal, segment_signal in (
+            (raw_paths, vessel.velocity_simple, getattr(segments, "simple_signal", None)),
+            (filtered_paths, vessel.velocity_simple_filtered, getattr(segments, "simple_filtered_signal", None)),
+        ):
+            values = {}
+            if signal is not None:
+                beats = per_beat_signal_analysis(
+                    signal, result.cycle_boundary_indexes, result.band_limited_harmonics, index_base=0,
+                )
+                values[paths.velocity_signal] = beats.velocity_signal_per_beat
+                if paths is filtered_paths:
+                    values.update({
+                        paths.velocity_signal_fft_abs: np.abs(beats.velocity_signal_per_beat_fft),
+                        paths.velocity_signal_fft_arg: np.angle(beats.velocity_signal_per_beat_fft),
+                        paths.velocity_signal_band_limited: beats.velocity_signal_per_beat_band_limited,
+                    })
+            if segment_signal is not None and segment_signal.size:
+                beats = per_beat_segment_analysis(
+                    segment_signal, result.cycle_boundary_indexes, result.band_limited_harmonics, index_base=0,
+                )
+                values[paths.segment_velocity_signal] = beats.velocity_signal_per_beat_per_segment
+                if paths is filtered_paths:
+                    values[paths.segment_velocity_signal_band_limited] = (
+                        beats.velocity_signal_per_beat_per_segment_band_limited
+                    )
+            outputs.update({
+                band_ratio_simple_velocity_path(path): metric_value(
+                    data, attrs=_simple_per_beat_attrs(primary_outputs[path][1]),
+                )
+                for path, data in values.items()
+            })
+    return outputs
+
+
+def _simple_per_beat_attrs(primary: dict[str, object]) -> dict[str, object]:
+    primary["velocity_background_removal"] = "signed_rms_difference"
+    return {
+        **primary,
+        "velocity_background_removal": "linear_subtraction",
+        "source_path": "/" + band_ratio_simple_velocity_path(primary["source_path"]),
+    }
 
 
 def pack_velocity_per_beat_outputs(

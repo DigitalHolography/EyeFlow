@@ -44,8 +44,8 @@ for every workflow selection that consumes the product.
 
 In the velocity graph, `cardiac_timing` produces one set of beat boundaries
 from Doppler moments. A band-ratio-only run can read moments for timing and
-publish only band-ratio outputs. Both workflows consume the timing product
-and apply it to their own velocity signals. [Velocity core graph](../src/pipelines/velocity/runner.py)
+the shared outer background image. The selected workflows consume the timing
+product and apply it to their own velocity signals. [Velocity core graph](../src/pipelines/velocity/runner.py)
 
 ## Artifacts, processes, and variants
 
