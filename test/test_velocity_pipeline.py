@@ -15,6 +15,7 @@ from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
 )
 from calculations.blood_flow_velocity.signal_analysis.per_beat.segments import per_beat_segment_analysis
 from calculations.blood_flow_velocity.signal_analysis.per_beat.signal import per_beat_signal_analysis
+from calculations.topology import annulus_mask
 from input_output.output_manager import OutputManager
 from input_output.runs.layout import HoloRunLayout
 from input_output.schema import EyeFlowOutputPaths
@@ -166,12 +167,11 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
     index_path = schema.cardiac_cycle.systolic_peak_frame_indices
     duration_path = schema.cardiac_cycle.systolic_cycle_duration_seconds
     background_products = (
-        ("Inner_bkg", has_bands and not invalid_bands, 1, "frequency_bands", "ProcessingBandRatio", 2.0),
+        ("Inner_bkg", has_bands and not invalid_bands, 2, "frequency_bands", "ProcessingBandRatio", 2.0),
         ("Outer_bkg", has_moments, 2, "doppler_moments", "ProcessingMoments", 2000.0),
     )
     with h5py.File(output_path) as output:
         for vessel, vessel_mask in (("Artery", artery), ("Vein", vein)):
-            distance_xy = ndi.distance_transform_edt(~vessel_mask)[::-1].T
             inner_keys = [key for key in output[f"/Segmentation/{vessel}"] if key.startswith("Inner_bkg")]
             assert inner_keys == (["Inner_bkg"] if has_bands and not invalid_bands else [])
             for name, available, radius, method, root, frequency in background_products:
@@ -181,7 +181,11 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
                     continue
                 dataset = output[path]
                 data = dataset[()]
-                footprint = distance_xy <= radius
+                if method == "frequency_bands":
+                    footprint = ndi.distance_transform_edt(vessel_mask) > radius
+                else:
+                    footprint = ndi.distance_transform_edt(~vessel_mask) <= radius
+                footprint = footprint[::-1].T
                 np.testing.assert_array_equal(np.isfinite(data), footprint)
                 assert np.all(np.isnan(data[~footprint]))
                 assert dataset.dtype == np.float32
@@ -212,8 +216,8 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
         durations = output[processing_path(duration_path, "ProcessingBandRatio")]
         band_attrs = output["ProcessingBandRatio"].attrs
         assert band_attrs["velocity_background_mask_operation"] == "erosion"
-        assert band_attrs["velocity_background_mask_radius_px"] == 1
-        assert band_attrs["velocity_background_mask_dilation_radius_px"] == 2
+        assert band_attrs["velocity_background_mask_radius_px"] == 2
+        assert "velocity_background_mask_dilation_radius_px" not in band_attrs
         assert band_attrs["velocity_inpainting_working_peak"] == 1000.0
         velocity_path = schema.analysis.velocity_map_avg_masked
         assert "ProcessingBandRatio/Maps/VelocityAverageMasked_frms" not in output
@@ -228,7 +232,7 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
             simple[()], estimation._doppler_frequency_to_velocity_mm_s(measured - background), atol=1e-8,
         )
         assert simple.attrs["velocity_background_removal"] == "linear_subtraction"
-        assert read_dataset_attrs(boundaries)["velocity_background_mask_dilation_radius_px"] == 2
+        assert read_dataset_attrs(boundaries)["velocity_background_mask_radius_px"] == 2
         assert "ProcessingBandRatio/Velocity/QC/BackgroundRepairedFrames/value" not in output
         repair_messages = [
             msg for msg in debug_messages if "repaired background reconstruction" in msg
@@ -316,11 +320,14 @@ def test_band_ratio_velocity_corrections_share_inpainting_and_beat_boundaries(
     assert sum(frames_inpainted) == low.shape[0]
     schema = EyeFlowOutputPaths.active()
     comparison = band_ratio_simple_waveform_paths(schema)
+    section = annulus_mask(
+        vessel.shape, (30, 32), estimation.SECTION_INNER_RADIUS_FRAC, estimation.SECTION_OUTER_RADIUS_FRAC,
+    )
     with h5py.File(path) as output:
         boundaries = output[processing_path(
             schema.cardiac_cycle.systolic_peak_frame_indices, "ProcessingBandRatio",
         )][:]
-        for vessel_name, offsets in (("artery", (3, -1)), ("vein", (2, -1.5))):
+        for vessel_name, mask, offsets in (("artery", vessel, (3, -1)), ("vein", vein, (2, -1.5))):
             continuous = getattr(schema.analysis, f"retinal_{vessel_name}_velocity_signal")
             filtered_continuous = getattr(schema.analysis, f"retinal_{vessel_name}_velocity_signal_filtered")
             per_beat = getattr(schema, f"{vessel_name}_per_beat").velocity_signal
@@ -332,7 +339,9 @@ def test_band_ratio_velocity_corrections_share_inpainting_and_beat_boundaries(
             signed = output[continuous_path]
             assert signed.attrs["velocity_background_removal"] == "signed_rms_difference"
             simple = output[band_ratio_simple_velocity_path(continuous)][:]
-            expected = estimation._doppler_frequency_to_velocity_mm_s(np.repeat(offsets, 8))
+            corrected_fraction = np.mean(ndi.distance_transform_edt(mask)[mask & section] > 2)
+            delta_hz = np.repeat(offsets, 8) * corrected_fraction
+            expected = estimation._doppler_frequency_to_velocity_mm_s(delta_hz)
             np.testing.assert_allclose(simple, expected, rtol=1e-6)
             expected_beat = per_beat_signal_analysis(simple, boundaries, 3, index_base=0)
             dataset = output[band_ratio_simple_velocity_path(per_beat)]

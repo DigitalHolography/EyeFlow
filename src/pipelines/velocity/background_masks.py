@@ -9,9 +9,9 @@ def dilate_background_mask(vessel_mask: np.ndarray, radius: int) -> np.ndarray:
     return ndi.binary_dilation(vessel_mask, structure=_disk_footprint(radius))
 
 
-def erode_background_mask(outer_mask: np.ndarray, radius: int) -> np.ndarray:
-    """Inset the outer footprint while preserving coverage at the image edge."""
-    return ndi.binary_erosion(outer_mask, structure=_disk_footprint(radius), border_value=1)
+def erode_background_mask(vessel_mask: np.ndarray, radius: int) -> np.ndarray:
+    """Inset the vessel support, treating pixels beyond the image as background."""
+    return ndi.binary_erosion(vessel_mask, structure=_disk_footprint(radius))
 
 
 def _disk_footprint(radius: int) -> np.ndarray:

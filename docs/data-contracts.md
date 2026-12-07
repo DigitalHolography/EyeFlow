@@ -164,12 +164,11 @@ publish velocity products. The two velocity estimators use different inputs:
   negative inputs are clamped only in the estimator.
 
 Both use Telea to fill a mask derived from the vessel support and convert
-the signed RMS difference to **physical velocity in mm/s**. Moments dilates
-the support with a 2-pixel disk. BandRatio erodes that dilated mask with a
-1-pixel disk, keeping the vessels within the fill and leaving a 1-pixel
-margin along straight edges. BandRatio provenance records both the initial
-dilation radius and the erosion radius. Unfilled finite pixels retain their
-measured frequency. Vessel averages use the original measurement masks.
+the signed RMS difference to **physical velocity in mm/s**. Doppler moments
+dilates the vessel support with a 2-pixel disk. BandRatio erodes the original
+vessel support with a 2-pixel disk. Provenance records the mask operation and
+radius. Unfilled finite pixels retain their measured frequency. Vessel
+averages use the original measurement masks.
 
 The shared `/Segmentation/Artery` and `/Segmentation/Vein` groups each store
 one `Inner_bkg` shared by both BandRatio corrections and one `Outer_bkg`

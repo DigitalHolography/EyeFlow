@@ -115,11 +115,11 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
     low = np.ones(shape, dtype=np.float32)
     artery = np.zeros(shape[1:], dtype=bool)
     vein = np.zeros(shape[1:], dtype=bool)
-    artery[7:10, 9:12] = True
-    vein[9:12, 5:8] = True
+    artery[6:11, 8:13] = True
+    vein[9:14, 2:7] = True
     artery[4, 11] = True
     background_exclusion = artery | vein
-    background_exclusion[2:5, 2:5] = True
+    background_exclusion[1:6, 1:6] = True
     # Sample a measured vessel, background-only vessel support, and the unmasked neighborhood.
     low[:, 8, 10] = 1e-8
     low[:, 3, 3] = 0.0
@@ -127,7 +127,7 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
     low[:, 15, 0] = 0.0
     low[:, 15, 1] = 1e-8
     high = low.copy()
-    high[:, [8, 10, 4], [10, 6, 11]] *= 4.0
+    high[:, [8, 11, 4], [10, 4, 11]] *= 4.0
 
     options = dict(
         image_maps=ImageMaps(
@@ -148,7 +148,9 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
     sub_hz = estimate_retinal_velocity(**options, band_ratio_frequency_scale_hz=0.002)
     velocity = np.asarray(result.maps.velocity)
     reconstructed = result.maps.background_reconstruction_mask
-    assert np.all(reconstructed[background_exclusion])
+    expected_reconstruction = np.zeros_like(artery)
+    expected_reconstruction[[8, 11, 3], [10, 4, 3]] = True
+    np.testing.assert_array_equal(reconstructed, expected_reconstruction)
     np.testing.assert_array_equal(
         result.maps.frms_background_average[~reconstructed],
         result.maps.frms_average[~reconstructed],
@@ -167,7 +169,7 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
     )
 
     sampled_vessels = np.zeros(shape[1:], dtype=bool)
-    sampled_vessels[[8, 10, 4], [10, 6, 11]] = True
+    sampled_vessels[[8, 11], [10, 4]] = True
     background_hz = result.maps.frms_background_average[sampled_vessels].astype(np.float64)
     assert np.all(background_hz < 8.0)
     expected_delta_hz = np.sqrt(8.0**2 - background_hz**2)
@@ -198,19 +200,19 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
     assert result.provenance["band_lf_vessel_zero_sample_count"] == 0
     assert result.provenance["band_lf_vessel_near_zero_sample_count"] == 2
     assert result.provenance["band_lf_neighborhood_zero_sample_count"] == 2
-    assert result.provenance["band_lf_neighborhood_near_zero_sample_count"] == 2
+    assert result.provenance["band_lf_neighborhood_near_zero_sample_count"] == 4
     assert result.provenance["velocity_inpainting_method"] == "telea"
     assert result.provenance["velocity_inpainting_radius"] == 5
     assert result.provenance["velocity_background_mask_operation"] == "erosion"
-    assert result.provenance["velocity_background_mask_radius_px"] == 1
-    assert result.provenance["velocity_background_mask_dilation_radius_px"] == 2
+    assert result.provenance["velocity_background_mask_radius_px"] == 2
+    assert "velocity_background_mask_dilation_radius_px" not in result.provenance
 
 
-def test_band_mask_is_inset_from_moments_mask_and_covers_thin_vessels() -> None:
+def test_band_mask_erodes_vessel_support_at_image_edges() -> None:
     low = np.ones((1, 16, 16), dtype=np.float32)
     high = low.copy()
     artery = np.zeros(low.shape[1:], dtype=bool)
-    artery[:, 8:10] = True
+    artery[:, 7:13] = True
     high[:, artery] = 4.0
     options = dict(
         image_maps=ImageMaps(moment0=low, moment2=high**2, band_lf=low, band_hf=high),
@@ -222,12 +224,13 @@ def test_band_mask_is_inset_from_moments_mask_and_covers_thin_vessels() -> None:
     bands = estimate_retinal_velocity(**options, velocity_estimation_method="frequency_bands")
 
     expected_moments = np.zeros_like(artery)
-    expected_moments[:, 6:12] = True
+    expected_moments[:, 5:15] = True
     expected_bands = np.zeros_like(artery)
-    expected_bands[:, 7:11] = True
+    expected_bands[2:-2, 9:11] = True
     np.testing.assert_array_equal(moments.maps.background_reconstruction_mask, expected_moments)
     np.testing.assert_array_equal(bands.maps.background_reconstruction_mask, expected_bands)
-    assert np.all(bands.maps.velocity[:, artery] > 0)
+    assert np.all(bands.maps.velocity[:, expected_bands] > 0)
+    np.testing.assert_array_equal(bands.maps.velocity[:, artery & ~expected_bands], 0.0)
 
 
 def test_band_only_workflow_correction_reaches_velocity_outputs() -> None:

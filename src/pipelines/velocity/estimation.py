@@ -40,7 +40,6 @@ FREQUENCY_BANDS_METHOD = "frequency_bands"
 FREQUENCY_BAND_LF_PATH = f"/{HD_BAND_LF_PATH}"
 FREQUENCY_BAND_HF_PATH = f"/{HD_BAND_HF_PATH}"
 DEFAULT_BACKGROUND_MASK_RADIUS_PX = 2
-_BAND_BACKGROUND_EROSION_RADIUS_PX = 1
 INPAINTING_RADIUS = 5
 _BAND_TELEA_WORKING_PEAK = 1000.0
 _BACKGROUND_RANGE_TOLERANCE_FRACTION = 0.05
@@ -503,8 +502,8 @@ def _doppler_frequency_to_velocity_mm_s(
 def _prepare_velocity_workflow(
     inputs: VelocityEstimatorInputs,
     *,
-    dilated_background_mask: np.ndarray,
-    dilation_radius: int,
+    background_exclusion_mask: np.ndarray,
+    radius: int,
 ) -> _PreparedVelocityWorkflow:
     """Prepare the background region and select the operations for a method."""
 
@@ -515,16 +514,17 @@ def _prepare_velocity_workflow(
 def _prepare_doppler_moments_workflow(
     inputs: DopplerMomentsEstimatorInputs,
     *,
-    dilated_background_mask: np.ndarray,
-    dilation_radius: int,
+    background_exclusion_mask: np.ndarray,
+    radius: int,
 ) -> _PreparedVelocityWorkflow:
-    _log_telea_mask(dilated_background_mask, mask_geometry=f"{dilation_radius} px dilation")
+    mask = dilate_background_mask(background_exclusion_mask, radius)
+    _log_telea_mask(mask, mask_geometry=f"{radius} px dilation")
     return _PreparedVelocityWorkflow(
-        reconstruction_mask=dilated_background_mask,
-        reconstruct_background=partial(_reconstruct_background, mask=dilated_background_mask),
+        reconstruction_mask=mask,
+        reconstruct_background=partial(_reconstruct_background, mask=mask),
         remove_background=_signed_rms_difference,
         convert_velocity=_doppler_frequency_to_velocity_mm_s,
-        correction_provenance=_telea_provenance(operation="dilation", radius=dilation_radius),
+        correction_provenance=_telea_provenance(operation="dilation", radius=radius),
     )
 
 
@@ -532,14 +532,15 @@ def _prepare_doppler_moments_workflow(
 def _prepare_frequency_bands_workflow(
     inputs: FrequencyBandsEstimatorInputs,
     *,
-    dilated_background_mask: np.ndarray,
-    dilation_radius: int,
+    background_exclusion_mask: np.ndarray,
+    radius: int,
 ) -> _PreparedVelocityWorkflow:
-    erosion_radius = min(dilation_radius, _BAND_BACKGROUND_EROSION_RADIUS_PX)
-    mask = erode_background_mask(dilated_background_mask, erosion_radius)
-    _log_telea_mask(
-        mask, mask_geometry=f"{dilation_radius} px dilation and {erosion_radius} px erosion",
-    )
+    mask = erode_background_mask(background_exclusion_mask, radius)
+    if np.any(background_exclusion_mask) and not np.any(mask):
+        Logger.log_warning(
+            f"BandRatio background erosion at radius {radius} px left no pixels to inpaint."
+        )
+    _log_telea_mask(mask, mask_geometry=f"{radius} px erosion")
     return _PreparedVelocityWorkflow(
         reconstruction_mask=mask,
         reconstruct_background=partial(
@@ -548,8 +549,7 @@ def _prepare_frequency_bands_workflow(
         remove_background=_signed_rms_difference,
         convert_velocity=_doppler_frequency_to_velocity_mm_s,
         correction_provenance={
-            **_telea_provenance(operation="erosion", radius=erosion_radius),
-            "velocity_background_mask_dilation_radius_px": dilation_radius,
+            **_telea_provenance(operation="erosion", radius=radius),
             "velocity_inpainting_working_peak": _BAND_TELEA_WORKING_PEAK,
         },
     )
@@ -589,7 +589,7 @@ def estimate_retinal_velocity(
     velocity_video_allocator: VelocityVideoAllocator | None = None,
     retain_simple_velocity_video: bool = False,
 ) -> RetinalVelocityData:
-    """Estimate velocity in chunks using ``local_background_dist`` as the dilation radius."""
+    """Estimate velocity in chunks using ``local_background_dist`` as the mask radius."""
 
     inputs = resolve_velocity_estimator_inputs(
         image_maps,
@@ -601,17 +601,14 @@ def estimate_retinal_velocity(
     artery, vein, background_exclusion = _velocity_masks(
         artery_mask, vein_mask, background_mask, spatial_shape,
     )
-    dilation_radius = int(local_background_dist)
-    dilated_background_mask = dilate_background_mask(background_exclusion, dilation_radius)
-
     Logger.log(
         f"Velocity estimator uses {SCRATCH_FRAME_CHUNK_SIZE}-frame chunks "
         "and summary-only frequency intermediates."
     )
     workflow = _prepare_velocity_workflow(
         inputs,
-        dilated_background_mask=dilated_background_mask,
-        dilation_radius=dilation_radius,
+        background_exclusion_mask=background_exclusion,
+        radius=int(local_background_dist),
     )
     section_mask = annulus_mask(
         spatial_shape,

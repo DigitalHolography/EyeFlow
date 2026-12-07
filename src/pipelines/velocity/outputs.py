@@ -106,7 +106,7 @@ def pack_vessel_background_outputs(
     method = provenance["velocity_estimation_method"]
     is_inner = method == "frequency_bands"
     radius = int(provenance["velocity_background_mask_radius_px"])
-    dilation_radius = int(provenance.get("velocity_background_mask_dilation_radius_px", radius))
+    apply_morphology = erode_background_mask if is_inner else dilate_background_mask
     summary_keys = processing_summary_keys(VELOCITY_WORKFLOW_ROOTS[method])
     attrs = velocity_dataset_attrs(estimate)
     attrs.pop("velocity_quantity")
@@ -120,9 +120,7 @@ def pack_vessel_background_outputs(
 
     outputs = {}
     for paths, vessel_mask in ((segmentation.artery, vessels.artery), (segmentation.vein, vein)):
-        footprint = dilate_background_mask(vessel_mask, dilation_radius)
-        if is_inner:
-            footprint = erode_background_mask(footprint, radius)
+        footprint = apply_morphology(vessel_mask, radius)
         footprint &= estimate.maps.background_reconstruction_mask
         data, spatial_attrs = _spatial_map_value(
             np.where(footprint, estimate.maps.frms_background_average, np.nan), attrs=attrs,
