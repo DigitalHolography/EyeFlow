@@ -207,7 +207,8 @@ class InputController:
         return (
             "Add .holo files or folders using the native Windows dialogs. "
             "Use Ctrl/Shift to select multiple folders. "
-            "Folders include .holo files and matching HD/DV run folders recursively. "
+            "Folders are searched recursively for acquisitions. "
+            "A .holo file found in a folder scan needs a matching run directory. "
             "Clear starts a new selection. "
             "A .txt list replaces the current selection."
         )

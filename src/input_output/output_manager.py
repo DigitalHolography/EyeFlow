@@ -10,7 +10,7 @@ from pathlib import Path
 from .artifact_ownership import register_artifact_path
 from .runs.layout import HoloRunLayout
 from .writers import open_h5, write_png_file
-from .writers.artifact_names import prefixed_artifact_path
+from .writers.artifact_names import prefixed_artifact_path, suffixed_artifact_path
 
 
 class OutputType(Enum):
@@ -44,11 +44,15 @@ def reset_output_dir(path: str | Path) -> None:
 class OutputManager:
     layout: HoloRunLayout
     artifact_folder: str | None = None
+    artifact_suffix: str | None = None
 
-    def for_artifact_namespace(self, namespace: str) -> "OutputManager":
-        """Return a manager whose sidecars live below one variant namespace."""
+    def for_artifact_namespace(self, namespace: str, *, suffix: str | None = None) -> "OutputManager":
+        """Place sidecars below a namespace, retaining the current image suffix by default."""
 
-        return OutputManager(self.layout, str(namespace))
+        return replace(
+            self, artifact_folder=str(namespace),
+            artifact_suffix=self.artifact_suffix if suffix is None else suffix,
+        )
 
     def prepare(self, *, replace: bool = False) -> None:
         output_dir = self.layout.ef_dir
@@ -81,11 +85,12 @@ class OutputManager:
         return write_png_file(self.path_for(OutputType.PNG, filename), output)
 
     def _filename_for(self, output_type: OutputType, filename: str | None) -> str:
-        if filename:
-            return str(prefixed_artifact_path(filename, self.layout.stem))
-        if output_type is OutputType.H5:
+        if not filename and output_type is OutputType.H5:
             return f"{self.layout.stem}_EF.h5"
-        return f"{self.layout.stem}_output.{output_type.value}"
+        path = prefixed_artifact_path(filename or f"output.{output_type.value}", self.layout.stem)
+        if self.artifact_suffix and output_type in {OutputType.PNG, OutputType.EPS, OutputType.GIF}:
+            path = suffixed_artifact_path(path, self.artifact_suffix)
+        return str(path)
 
 
 def output_manager_for_layout(
@@ -96,19 +101,19 @@ def output_manager_for_layout(
 ) -> OutputManager:
     if output_root is None:
         return OutputManager(layout)
-    relative_path = _relative_to_batch(layout.holo_path, batch_root)
+    relative_path = _relative_to_batch(layout.root_dir, batch_root)
     target_dir = output_root / relative_path.parent
     output_layout = replace(layout, _root_dir=target_dir / layout.stem)
     return OutputManager(output_layout)
 
 
-def _relative_to_batch(holo_path: Path, batch_root: Path) -> Path:
+def _relative_to_batch(path: Path, batch_root: Path) -> Path:
     try:
-        return holo_path.relative_to(batch_root)
+        return path.relative_to(batch_root)
     except ValueError:
-        anchor = Path(holo_path.anchor)
-        drive_token = holo_path.drive.rstrip(":\\/") or "root"
-        tail = holo_path.relative_to(anchor) if anchor != holo_path else Path()
+        anchor = Path(path.anchor)
+        drive_token = path.drive.rstrip(":\\/") or "root"
+        tail = path.relative_to(anchor) if anchor != path else Path()
         return Path(drive_token) / tail
 
 

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from pipelines.topology_core.outputs import VesselNeighborhoods
 
 
 FREQUENCY_DISPLAY_SCALE = np.float32(1.0 / 1000.0)
@@ -28,18 +32,28 @@ def display_velocity(values) -> np.ndarray:
     return np.asarray(values, dtype=np.float32) * VELOCITY_DISPLAY_SCALE
 
 
-def histogram_matrix(video: np.ndarray, mask: np.ndarray, bins: int = 256) -> HistogramData:
-    vmin = np.inf
-    vmax = -np.inf
-    has_finite = False
+def vessel_histogram_masks(
+    artery_mask: np.ndarray, vein_mask: np.ndarray, *, exclude: VesselNeighborhoods | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    if exclude is None:
+        return artery_mask, vein_mask
+    return artery_mask & ~exclude.artery_inner, vein_mask & ~exclude.vein_inner
+
+
+def velocity_range(video: np.ndarray, mask: np.ndarray) -> tuple[float, float] | None:
+    vmin, vmax = np.inf, -np.inf
     for _, chunk in video_chunks(video):
         selected = chunk[:, mask]
         finite = selected[np.isfinite(selected)]
         if finite.size:
-            has_finite = True
             vmin = min(vmin, float(np.min(finite)))
             vmax = max(vmax, float(np.max(finite)))
-    if not has_finite:
+    return (vmin, vmax) if np.isfinite(vmin) else None
+
+
+def histogram_matrix(video: np.ndarray, mask: np.ndarray, bins: int = 256) -> HistogramData:
+    extent = velocity_range(video, mask)
+    if extent is None:
         return HistogramData(
             np.zeros((bins, video.shape[0]), dtype=np.float32),
             0.0,
@@ -47,6 +61,7 @@ def histogram_matrix(video: np.ndarray, mask: np.ndarray, bins: int = 256) -> Hi
             1.0,
             0.0,
         )
+    vmin, vmax = extent
     velocity_abs_max = max(abs(vmin), abs(vmax))
     if vmax <= vmin:
         vmax = vmin + 1.0

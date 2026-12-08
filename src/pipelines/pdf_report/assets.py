@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 
 from input_output.reports.pdf_report import load_first_image
-from input_output.writers.artifact_names import prefixed_artifact_path
+from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_FOLDERS
+from input_output.writers.artifact_names import prefixed_artifact_path, suffixed_artifact_path
 from input_output.writers.png import ReportImagePaths
 
 ANALYSIS_ARTIFACTS = {
@@ -34,6 +35,11 @@ ANALYSIS_GRAPH_TITLES = {
 }
 
 
+def _moments_artifact_candidates(png_dir: Path, stem: str, name: str | Path) -> tuple[Path, Path]:
+    original = png_dir / prefixed_artifact_path(name, stem)
+    return suffixed_artifact_path(original, VELOCITY_WORKFLOW_FOLDERS["doppler_moments"]), original
+
+
 def load_velocity_artifact(
     png_dir: Path | None,
     folder_name: str,
@@ -48,7 +54,7 @@ def load_velocity_artifact(
         candidates.append(Path(registered))
     if png_dir is not None:
         suffixes = {"vessel_map": f"{vessel}_seg_map_bkg.png"}
-        candidates.append(Path(png_dir) / f"{folder_name}_{suffixes[kind]}")
+        candidates.extend(_moments_artifact_candidates(Path(png_dir), folder_name, suffixes[kind]))
     return load_first_image(candidates)
 
 
@@ -62,8 +68,7 @@ def load_analysis_artifact(
     if png_dir is None:
         return None
     suffix = ANALYSIS_ARTIFACTS[kind](vessel)
-    path = Path(png_dir) / prefixed_artifact_path(suffix, folder_name)
-    return load_first_image((path,))
+    return load_first_image(_moments_artifact_candidates(Path(png_dir), folder_name, suffix))
 
 
 __all__ = [

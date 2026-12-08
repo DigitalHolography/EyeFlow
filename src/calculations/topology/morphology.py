@@ -1,7 +1,10 @@
-"""Shared reconstruction footprints for retinal velocity background maps."""
+"""Disk morphology for native retinal vessel masks."""
 
 import numpy as np
 from scipy import ndimage as ndi
+
+
+DEFAULT_BACKGROUND_MASK_RADIUS_PX = 2
 
 
 def dilate_background_mask(vessel_mask: np.ndarray, radius: int) -> np.ndarray:

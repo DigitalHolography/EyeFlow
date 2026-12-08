@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_FOLDERS
 from input_output.writers.png import FigureArtifactWriter as FigureWriter
 
 from .common import (
@@ -94,9 +95,10 @@ def _export_frequency_maps(
             writer,
             f_avg,
             "f_map.png",
-            "f_colorBar.png",
+            "f_map_colorbar.png",
             cmap="gray",
             label="RMS frequency (kHz)",
+            colorbar_pair=True,
         )
     )
     background = f_avg if ctx.moment0ff_average is None else ctx.moment0ff_average
@@ -104,13 +106,29 @@ def _export_frequency_maps(
         ("artery", ctx.artery_mask, "red"),
         ("vein", ctx.vein_mask, "blue"),
     ):
+        cmap = _matlab_vessel_colormap(vessel)
         artifact_paths = _mask_background_map(
             writer, background, mask, f"{vessel}_seg_map_bkg.png",
-            color=color, cmap=_matlab_vessel_colormap(vessel), values=velocity_values,
+            color=color, cmap=cmap, values=velocity_values, borderless=vessel == "artery",
         )
         paths.extend(artifact_paths)
         writer.register_artifact(
             "vessel_map", vessel,
             next(path for path in artifact_paths if path.suffix.lower() == ".png"),
         )
+        if vessel == "artery" and ctx.vessel_neighborhoods is not None:
+            masks = ctx.vessel_neighborhoods
+            side, neighborhood = (
+                ("inner", masks.artery_inner) if ctx.velocity_semantics.method == "frequency_bands"
+                else ("outer", masks.artery_outer)
+            )
+            manager = writer.output.manager.for_artifact_namespace(
+                VELOCITY_WORKFLOW_FOLDERS["frequency_bands"],
+            )
+            paths.extend(_mask_background_map(
+                FigureWriter(manager, writer.stem), background, mask,
+                f"artery_seg_map_bkg_{side}_neighborhood.png",
+                color=color, cmap=cmap, values=velocity_values, borderless=True,
+                neighborhood=neighborhood,
+            ))
     return paths

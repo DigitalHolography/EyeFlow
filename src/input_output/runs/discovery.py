@@ -56,20 +56,28 @@ def iter_run_inputs(
         marker = markers.pop(os.path.normcase(root_name), None)
         children = {os.path.normcase(name): name for name in folders}
         required = {os.path.normcase(f"{root.name}_{layout.companion_suffix}") for layout in INPUT_LAYOUTS}
+        holo_paths = [
+            root / name for name in sorted(filenames, key=str.casefold)
+            if Path(name).suffix.lower() == ".holo" and (root / name).is_file()
+        ]
+        enclosed_markers = [
+            path for path in holo_paths
+            if os.path.normcase(path.stem) == os.path.normcase(root.name)
+            and HoloRunLayout.from_holo(path).root_dir == root
+        ]
         if root == directory and required.issubset(children):
             sibling = root.parent / f"{root.name}.holo"
             marker = sibling if sibling.is_file() else None
+        if marker is None and enclosed_markers:
+            marker = enclosed_markers[0]
         if marker is not None or required.issubset(children):
             yield marker or root, tuple(folders)
             owned = required | {os.path.normcase(f"{root.name}_{suffix}") for suffix in ("EF", "AE")}
             folders[:] = [name for name in folders if os.path.normcase(name) not in owned]
         folders.sort(key=str.casefold)
         descend = {os.path.normcase(name) for name in folders}
-        for name in sorted(filenames, key=str.casefold):
-            if Path(name).suffix.lower() != ".holo":
-                continue
-            path = root / name
-            if not path.is_file():
+        for path in holo_paths:
+            if path in enclosed_markers:
                 continue
             child = os.path.normcase(path.stem)
             if child in descend and not (root / children[child]).is_symlink():

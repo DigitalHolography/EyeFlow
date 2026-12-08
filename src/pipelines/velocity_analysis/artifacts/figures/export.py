@@ -22,6 +22,7 @@ from .waveforms import _export_ri_pi_plots, _export_waveform_plots
 
 if TYPE_CHECKING:
     from calculations.blood_flow_velocity import PerBeatAnalysisResult
+    from pipelines.topology_core.outputs import VesselNeighborhoods
     from pipelines.velocity_analysis.models import VelocityAnalysis
 
 
@@ -39,8 +40,10 @@ PULSE_PNG_SUFFIXES = (
     "df_map.png",
     "df_colorBar.png",
     "f_map.png",
-    "f_colorBar.png",
+    "f_map_colorbar.png",
     "artery_seg_map_bkg.png",
+    "artery_seg_map_bkg_inner_neighborhood.png",
+    "artery_seg_map_bkg_outer_neighborhood.png",
     "vein_seg_map_bkg.png",
     "map_df_vessel.png",
     "find_systoles_indices_artery.png",
@@ -70,7 +73,9 @@ PULSE_PNG_SUFFIXES = (
     "colorbar_v_Vein.png",
     "v_map.png",
     "histogramVelocityartery.png",
+    "histogramVelocityartery_colorbar.png",
     "histogramVelocityvein.png",
+    "histogramVelocityvein_colorbar.png",
     "AVGflowVideoCombined.png",
 )
 
@@ -93,6 +98,7 @@ def export_pulse_pngs(
     *,
     report_images: ReportImagePaths | None = None,
     moment0ff_average: np.ndarray | None = None,
+    vessel_neighborhoods: VesselNeighborhoods | None = None,
 ) -> list[str]:
     """Export pulse-analysis PNGs for a velocity analysis run."""
 
@@ -123,6 +129,7 @@ def export_pulse_pngs(
         velocity=velocity,
         per_beat_result=per_beat_result,
         moment0ff_average=moment0ff_average,
+        vessel_neighborhoods=vessel_neighborhoods,
     )
     writer = FigureArtifactWriter(output, pulse_context.stem)
     paths: list[Path] = []

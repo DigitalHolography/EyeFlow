@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         SpectralCardiacCycleAnalysis,
     )
     from pipelines.velocity.models import RetinalVelocity
+    from pipelines.topology_core.outputs import VesselNeighborhoods
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,7 @@ class PulseFigureContext:
     velocity: RetinalVelocity
     per_beat_result: PerBeatAnalysisResult
     moment0ff_average: np.ndarray | None = None
+    vessel_neighborhoods: VesselNeighborhoods | None = None
 
     @property
     def artery_section_mask(self) -> np.ndarray:

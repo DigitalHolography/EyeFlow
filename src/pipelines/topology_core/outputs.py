@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -11,6 +12,7 @@ from calculations.topology.capillary import (
     GAPS_CUTOFF_DIAMETER_WIDTH_FRACTION,
     GAPS_VESSEL_DILATION_RADIUS_PIXELS,
 )
+from calculations.topology.morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX
 from calculations.topology.optic_disc import DEFAULT_OPTIC_DISC_DIAMETER_MM
 from calculations.vessel_segments.sampling import SegmentSamplingPlan
 from calculations.topology.geometry import AnnulusGeometry, image_half_diagonal
@@ -230,6 +232,32 @@ def pack_gap_mask(mask: np.ndarray, path: str, attrs: dict[str, object]):
     metadata.update(unit="1", true_means="included_in_capillary_analysis")
     metadata.update(attrs)
     return {path: _segmentation_value(_serialize_spatial_image(mask), metadata)}
+
+
+@dataclass(frozen=True)
+class VesselNeighborhoods:
+    artery_outer: np.ndarray
+    artery_inner: np.ndarray
+    vein_inner: np.ndarray
+
+
+def pack_vessel_neighborhoods(masks: VesselNeighborhoods, _ctx) -> dict[str, object]:
+    segmentation = EyeFlowOutputPaths.active().segmentation
+    artery, vein = segmentation.artery, segmentation.vein
+    outputs = {}
+    for path, source, mask, definition in (
+        (artery.outer_neighborhood, artery.mask, masks.artery_outer,
+         "dilate(artery_mask) XOR artery_mask"),
+        (artery.inner_neighborhood, artery.mask, masks.artery_inner,
+         "erode(artery_mask) XOR artery_mask"),
+        (vein.inner_neighborhood, vein.mask, masks.vein_inner,
+         "erode(vein_mask) XOR vein_mask"),
+    ):
+        attrs = _mask_attrs(f"/{source}")
+        attrs.update(unit="1", footprint="disk", radius_pixels=DEFAULT_BACKGROUND_MASK_RADIUS_PX,
+                     definition=definition)
+        outputs[path] = _segmentation_value(_serialize_spatial_image(mask), attrs)
+    return outputs
 
 
 def _pack_vessel_segmentation(

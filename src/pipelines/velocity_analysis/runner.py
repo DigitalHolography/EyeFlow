@@ -18,6 +18,7 @@ from input_output import EyeFlowOutputPaths
 from pipeline_engine import InputAccess, InputUse, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 from pipeline_engine.data.storage import segment_map_scratch_options
+from pipelines.topology_core.outputs import VesselNeighborhoods
 from pipelines.topology_core.runner import prepared_topologies
 from pipelines.velocity.models import RetinalVelocity
 from pipelines.velocity.runner import velocity
@@ -96,7 +97,7 @@ def velocity_analysis_graph(*, options=(), selection=None, segments_required=Non
     if pulse_figures or flow_gifs:
         stages.append(StageSpec(
             "pulse_figures", partial(_pulse_figures, pngs=pulse_figures, gifs=flow_gifs),
-            requires=("analysis", "waveform_inputs", "continuous"),
+            requires=("analysis", "waveform_inputs", "continuous", "vessel_neighborhoods"),
             artifact=True, inputs=(InputUse("hd.moment0ff", InputAccess.SEQUENTIAL, optional=True),),
         ))
     if "segment_velocity_maps" in options:
@@ -220,13 +221,17 @@ def _pulse_figures(ctx, *, pngs=True, gifs=False):
     if not ctx.output.available:
         return
     analysis = ctx.dag.require("analysis")
+    neighborhoods = ctx.dag.require("vessel_neighborhoods")
     background = _moment0ff_background(ctx, analysis.velocity.maps.section_mask.shape)
     if pngs:
         with _optional_artifact_export("pulse-analysis PNG"):
-            _export_pulse_pngs(ctx, analysis, background)
+            _export_pulse_pngs(ctx, analysis, background, neighborhoods)
     if gifs:
         with _optional_artifact_export("velocity flow GIF"), _logged_stage("velocity flow GIF export"):
-            export_velocity_flow_gifs(ctx.output, analysis, moment0ff_average=background)
+            export_velocity_flow_gifs(
+                ctx.output, analysis, moment0ff_average=background,
+                vessel_neighborhoods=neighborhoods,
+            )
 
 
 def _map_videos(ctx):
@@ -485,7 +490,10 @@ def _export_branch_identity_debug(
     )
 
 
-def _export_pulse_pngs(ctx, analysis: VelocityAnalysis, moment0ff_average: np.ndarray | None) -> None:
+def _export_pulse_pngs(
+    ctx, analysis: VelocityAnalysis, moment0ff_average: np.ndarray | None,
+    neighborhoods: VesselNeighborhoods,
+) -> None:
     with _logged_stage("pulse-analysis PNG export"):
         from input_output.writers.png import REPORT_IMAGES_STATE
 
@@ -493,6 +501,7 @@ def _export_pulse_pngs(ctx, analysis: VelocityAnalysis, moment0ff_average: np.nd
         export_pulse_pngs(
             ctx.output, analysis, analysis.per_beat_result,
             report_images=report_images, moment0ff_average=moment0ff_average,
+            vessel_neighborhoods=neighborhoods,
         )
         ctx.state.set(REPORT_IMAGES_STATE, report_images)
 

@@ -67,13 +67,13 @@ def _find_holo_inputs(path: Path) -> list[Path]:
     raise FileNotFoundError(f"Input path does not exist: {path}")
 
 
-def batch_root(holo_paths: Sequence[Path]) -> Path:
-    if not holo_paths:
+def batch_root(paths: Sequence[Path]) -> Path:
+    if not paths:
         return Path.cwd()
-    if len(holo_paths) == 1:
-        return holo_paths[0].parent
+    if len(paths) == 1:
+        return paths[0].parent
     try:
-        return Path(os.path.commonpath([str(path.parent) for path in holo_paths]))
+        return Path(os.path.commonpath([str(path.parent) for path in paths]))
     except ValueError:
         return Path.cwd()
 
@@ -170,12 +170,15 @@ def _iter_selected_layouts(paths, recurse, should_stop, on_error):
             elif recurse:
                 found = False
                 for candidate, children in iter_run_inputs(path, should_stop=should_stop, on_error=on_error):
-                    found = True
                     layout = (HoloRunLayout.from_holo(candidate) if candidate.suffix.lower() == HOLO_SUFFIX
                               and not candidate.is_dir() else HoloRunLayout.from_run_directory(candidate))
+                    # Folder scans count acquisitions. A loose marker can be checked explicitly.
+                    if children is None and not layout.root_dir.is_dir():
+                        continue
+                    found = True
                     yield layout, children, False
                 if not found and on_error is not None and (should_stop is None or not should_stop()):
-                    on_error(ValueError(f"No .holo files or matching HD/DV run folders were found in {path}."))
+                    on_error(ValueError(f"No acquisition folders were found in {path}."))
             else:
                 yield HoloRunLayout.from_run_directory(path), None, False
         except (OSError, ValueError, RuntimeError) as exc:
@@ -236,8 +239,11 @@ def _input_status(inputs: HoloRunInputs) -> HoloInputStatus:
 
 
 def _stem_layout(stem: str, root_dir: Path) -> HoloRunLayout:
+    holo_path = root_dir / f"{stem}{HOLO_SUFFIX}"
+    if Path(stem).name == stem:
+        return HoloRunLayout.from_holo(holo_path)
     return HoloRunLayout(
-        _holo_path=root_dir / f"{stem}{HOLO_SUFFIX}",
+        _holo_path=holo_path,
         _stem=stem,
         _root_dir=root_dir / stem,
     )

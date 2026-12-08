@@ -9,6 +9,7 @@ from unittest.mock import patch
 import h5py
 import numpy as np
 import pytest
+from PIL import Image
 
 from input_output.readers.h5 import PipelineInputSource, RawH5SourceReader
 from input_output.writers.h5_output import PipelineH5Output
@@ -348,6 +349,52 @@ def test_m0ff_shape_must_match_native_hd_axes(source_pair):
     hd.create_dataset("moment0ff", data=np.ones((2, *shape[::-1])))
     with pytest.raises(PipelineRunError, match="moment0ff spatial shape"):
         _run_topology(_ctx(hd, dv))
+
+
+def test_shared_topology_exports_vessel_neighborhoods_without_velocity(source_pair):
+    hd, dv = source_pair
+    artery = np.zeros(hd["moment0"].shape[-2:], dtype=bool)
+    artery[:6, 12:19] = True
+    dv["segmentation/Retina/artery_mask"][:] = artery
+    vein = np.zeros_like(artery)
+    vein[12:19, 40:48] = True
+    dv["segmentation/Retina/vein_mask"][:] = vein
+    disc = np.zeros_like(artery)
+    disc[19:24, 28:33] = True
+    dv.create_dataset("segmentation/OpticDisc/mask", data=disc)
+
+    # A two-pixel disk rounds the bottom corners and treats the top edge as background.
+    outer = np.zeros_like(artery)
+    outer[:8, 12:19] = True
+    outer[:7, 11:20] = True
+    outer[:6, 10:21] = True
+    outer ^= artery
+    inner = artery.copy()
+    inner[2:4, 14:17] = False
+    vein_inner = vein.copy()
+    vein_inner[14:17, 42:46] = False
+
+    metrics = _run_topology(_ctx(hd, dv))
+    layout = HoloRunLayout.from_holo(Path(hd.filename).with_suffix(".holo"))
+    for dataset_name, png_name, expected in (
+        ("OuterNeighborhood", "outer_neighborhood", outer),
+        ("InnerNeighborhood", "inner_neighborhood", inner),
+    ):
+        pixels, attrs = metrics[f"Segmentation/Artery/Mask/{dataset_name}"]
+        np.testing.assert_array_equal(pixels, expected[::-1].T)
+        assert pixels.dtype == np.uint8
+        assert attrs["original_class"] == "bool"
+        assert list(attrs["dimDesc"]) == ["x", "y"]
+        assert attrs["image_origin"] == "lower_left"
+        assert attrs["radius_pixels"] == 2
+        png = layout.ef_dir / "png" / "masks" / f"{layout.stem}_{png_name}.png"
+        with Image.open(png) as image:
+            np.testing.assert_array_equal(np.asarray(image), expected.astype(np.uint8) * 255)
+    pixels, attrs = metrics["Segmentation/Vein/Mask/InnerNeighborhood"]
+    np.testing.assert_array_equal(pixels, vein_inner[::-1].T)
+    assert pixels.dtype == np.uint8
+    assert list(attrs["dimDesc"]) == ["x", "y"]
+    assert attrs["source"] == "/Segmentation/Vein/Mask/value"
 
 
 @pytest.mark.parametrize("empty", [False, True])

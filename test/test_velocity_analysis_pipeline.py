@@ -11,12 +11,16 @@ import h5py
 import numpy as np
 import pytest
 
+from input_output.output_manager import OutputManager
 from input_output.readers.h5 import RawH5SourceReader
+from input_output.runs.layout import HoloRunLayout
 from input_output.schema import HolodopplerSource
 from pipeline_engine.planning.base import PIPELINE_REGISTRY
 from pipelines import load_pipeline_catalog
+from pipelines.topology_core.outputs import VesselNeighborhoods
 from pipelines.velocity_analysis import runner as analysis_builder
 from pipelines.velocity_analysis.artifacts.figures import export, flow_maps, frequency_maps
+from pipelines.velocity_analysis.artifacts.figures.common import PulseFigureContext
 
 
 class _State:
@@ -126,8 +130,13 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
         adapter = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
         ctx = SimpleNamespace(
             inputs=SimpleNamespace(hd=SimpleNamespace(as_holodoppler=lambda: adapter)),
-            output=SimpleNamespace(available=True),
-            dag=SimpleNamespace(require=lambda name: analysis),
+            output=SimpleNamespace(
+                available=True, manager=OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.holo")),
+            ),
+            dag=SimpleNamespace(require={
+                "analysis": analysis,
+                "vessel_neighborhoods": VesselNeighborhoods(np.zeros_like(vessel_mask), vessel_mask, vein_mask),
+            }.__getitem__),
             state=_State(),
         )
         analysis_builder._pulse_figures(ctx)
@@ -142,6 +151,71 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
     reconstructed = images["f_bkg_reconstructed_map.png"]
     np.testing.assert_array_equal(np.ma.getmaskarray(reconstructed), ~reconstruction_mask)
     np.testing.assert_allclose(reconstructed.compressed(), frequency_average[reconstruction_mask] / 1000)
+
+
+@pytest.mark.parametrize("method", ["frequency_bands", "doppler_moments"])
+def test_standalone_and_combined_histograms_use_the_same_workflow_samples(tmp_path, monkeypatch, method):
+    artery = np.array([[True, True, True], [False, False, False]])
+    vein = np.array([[False, False, False], [True, True, False]])
+    section = np.array([[True, True, False], [True, True, True]])
+    artery_inner = np.array([[True, False, False], [False, False, False]])
+    frames = np.array([[[60, 0, 100], [0, 35, 0]], [[0, 2, 100], [0, 40, 0]]], dtype=np.float32)
+    average = frames.mean(axis=0)
+    velocity = SimpleNamespace(
+        provenance={"velocity_estimation_method": method},
+        maps=SimpleNamespace(velocity=frames, velocity_average_masked=average),
+    )
+    ctx = PulseFigureContext(
+        output=None, stem="scan", time=np.array([0, 1]), dt_seconds=1.0, moment0_average=average,
+        artery_mask=artery, vein_mask=vein, section_mask=section, velocity=velocity,
+        per_beat_result=None, vessel_neighborhoods=VesselNeighborhoods(np.zeros_like(artery), artery_inner, vein),
+    )
+    images = {}
+    colorbars = {}
+    histogram_colors = {}
+
+    def capture(writer_figure, suffix, **_kwargs):
+        artists = [im for ax in writer_figure.axes for im in ax.images]
+        images[suffix] = [(np.array(im.get_array()), im.get_extent()) for im in artists]
+        if suffix.endswith("_colorbar.png"):
+            axis, = writer_figure.axes
+            colors = next(item for item in axis.collections if item.get_array() is not None)
+            colorbars[suffix] = (axis.get_xlim(), axis.get_xlabel(), colors.cmap(np.linspace(0, 1, 5)))
+        elif suffix.startswith("histogramVelocity"):
+            histogram, = artists
+            levels = np.linspace(0, histogram.norm.vmax, 5)
+            histogram_colors[suffix] = histogram.cmap(histogram.norm(levels))
+        export._plt().close(writer_figure)
+        return tmp_path / suffix
+
+    writer = Mock()
+    writer.save_figure.side_effect = capture
+    writer.save_figure_pair.side_effect = lambda *a, **kw: [capture(*a, **kw)]
+    monkeypatch.setattr(flow_maps, "_image_map", lambda *a, **kw: tmp_path / "map.png")
+    monkeypatch.setattr(flow_maps, "_colorbar", lambda *a, **kw: tmp_path / "bar.png")
+    flow_maps._export_flow_maps(writer, ctx)
+
+    artery_image, = images["histogramVelocityartery.png"]
+    vein_image, = images["histogramVelocityvein.png"]
+    for vessel in ("artery", "vein"):
+        axis_limits, label, colors = colorbars[f"histogramVelocity{vessel}_colorbar.png"]
+        assert axis_limits == (0, 1)
+        assert label == "Normalized probability"
+        np.testing.assert_array_equal(colors, histogram_colors[f"histogramVelocity{vessel}.png"])
+    _, combined_artery, combined_vein = images["AVGflowVideoCombined.png"]
+    for (counts, extent), (combined_counts, combined_extent) in (
+        (artery_image, combined_artery), (vein_image, combined_vein),
+    ):
+        np.testing.assert_array_equal(counts, combined_counts)
+        assert extent == combined_extent
+    if method == "frequency_bands":
+        np.testing.assert_array_equal(artery_image[0].sum(axis=0), [1, 1])
+        assert artery_image[1][2:] == [0, 2]
+        assert not vein_image[0].any()
+    else:
+        np.testing.assert_array_equal(artery_image[0].sum(axis=0), [2, 2])
+        np.testing.assert_array_equal(vein_image[0].sum(axis=0), [2, 2])
+        assert artery_image[1][2:] == [0, 60]
 
 
 @pytest.mark.parametrize("scheduled", [False, True])
@@ -261,7 +335,7 @@ class VelocityAnalysisPipelineTests(unittest.TestCase):
         self.assertFalse(option.requires)
         stages = analysis_builder.velocity_analysis_graph(
             options=(option.name,), pulse_figures=False,
-        ).plan().order
+        ).plan(external_products=(item.alias for item in descriptor.product_requires)).order
         self.assertIn("pulse_figures", stages)
         self.assertNotIn("segments", stages)
 
@@ -291,7 +365,9 @@ class VelocityAnalysisPipelineTests(unittest.TestCase):
             (("velocity_profile_fft",), ("segments", "profiles", "profile_fft"), ("maps", "profile_fits")),
             (("segment_velocity_maps",), ("segments", "maps", "map_videos"), ("profiles", "profile_fft")),
         ):
-            stages = descriptor.build_graph(selected).plan().order
+            stages = descriptor.build_graph(selected).plan(
+                external_products=(item.alias for item in descriptor.product_requires),
+            ).order
             self.assertTrue(set(present).issubset(stages))
             self.assertTrue(set(absent).isdisjoint(stages))
 

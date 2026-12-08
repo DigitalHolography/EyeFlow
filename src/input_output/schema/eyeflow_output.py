@@ -71,6 +71,7 @@ class OpticDiscSegmentationOutputPaths:
 @dataclass(frozen=True)
 class VesselSegmentationOutputPaths:
     mask: str
+    inner_neighborhood: str
     branch_label_map: str
     segment_map: str
     segment_mask_area: str
@@ -78,6 +79,11 @@ class VesselSegmentationOutputPaths:
     delta_radius: str
     inner_background: str
     outer_background: str
+
+
+@dataclass(frozen=True)
+class ArterySegmentationOutputPaths(VesselSegmentationOutputPaths):
+    outer_neighborhood: str
 
 
 @dataclass(frozen=True)
@@ -89,7 +95,7 @@ class LateralitySegmentationOutputPaths:
 @dataclass(frozen=True)
 class SegmentationOutputPaths:
     optic_disc: OpticDiscSegmentationOutputPaths
-    artery: VesselSegmentationOutputPaths
+    artery: ArterySegmentationOutputPaths
     vein: VesselSegmentationOutputPaths
     laterality: LateralitySegmentationOutputPaths
     pixel_pitch_m: str
@@ -208,8 +214,10 @@ def _segmentation_paths(root: str) -> SegmentationOutputPaths:
             width=f"{root}/OpticDisc/Width/value",
             center=f"{root}/OpticDisc/Center/value",
         ),
-        artery=VesselSegmentationOutputPaths(
+        artery=ArterySegmentationOutputPaths(
             mask=f"{root}/Artery/Mask/value",
+            outer_neighborhood=f"{root}/Artery/Mask/OuterNeighborhood",
+            inner_neighborhood=f"{root}/Artery/Mask/InnerNeighborhood",
             branch_label_map=f"{root}/Artery/BranchLabelMap/value",
             segment_map=f"{root}/Artery/SegmentMap/value",
             segment_mask_area=f"{root}/Artery/SegmentMaskArea/value",
@@ -220,6 +228,7 @@ def _segmentation_paths(root: str) -> SegmentationOutputPaths:
         ),
         vein=VesselSegmentationOutputPaths(
             mask=f"{root}/Vein/Mask/value",
+            inner_neighborhood=f"{root}/Vein/Mask/InnerNeighborhood",
             branch_label_map=f"{root}/Vein/BranchLabelMap/value",
             segment_map=f"{root}/Vein/SegmentMap/value",
             segment_mask_area=f"{root}/Vein/SegmentMaskArea/value",

@@ -34,7 +34,7 @@ def test_html_velocity_legend_uses_existing_colorbar_artifact(tmp_path) -> None:
 
     assert actual is image
     assert load_first_image.call_args.args == (
-        (tmp_path / "scan_colorbar_v_Artery.png",),
+        (tmp_path / "scan_colorbar_v_Artery_moments.png", tmp_path / "scan_colorbar_v_Artery.png"),
     )
 
 

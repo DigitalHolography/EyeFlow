@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image, ImageSequence
 
 from app_settings import UserSettings
+from calculations.topology import annulus_mask
 from input_output.output_manager import OutputManager
 from input_output.runs.layout import HoloRunLayout
 from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH, DV_VEIN_MASK_PATH
@@ -14,6 +15,7 @@ from input_output.schema.holodoppler import HD_BAND_HF_PATH, HD_BAND_LF_PATH
 from pipeline_engine.execution.runtime import run_pipelines_to_output
 from pipelines import load_pipeline_catalog
 from pipelines.velocity_analysis import runner
+from pipelines.velocity_analysis.artifacts.figures import flow_gifs
 
 
 def test_velocity_flow_gifs_use_matching_frames_and_timing(tmp_path, inline_output_service, monkeypatch):
@@ -42,6 +44,14 @@ def test_velocity_flow_gifs_use_matching_frames_and_timing(tmp_path, inline_outp
         dv["segmentation/OpticDisc/mask"] = disc
 
     monkeypatch.setattr(runner, "_export_pulse_pngs", lambda *args: None)
+    histogram_masks = []
+    histogram_matrix = flow_gifs.histogram_matrix
+
+    def record_histogram(frames, mask):
+        histogram_masks.append(mask.copy())
+        return histogram_matrix(frames, mask)
+
+    monkeypatch.setattr(flow_gifs, "histogram_matrix", record_histogram)
     names = {"velocity", "topology_core", "velocity_analysis"}
     catalog, _ = load_pipeline_catalog()
     manager = OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.holo"))
@@ -54,11 +64,20 @@ def test_velocity_flow_gifs_use_matching_frames_and_timing(tmp_path, inline_outp
         settings=UserSettings(values={"velocity_estimation_method": "both"}),
     )
 
+    section = annulus_mask(artery.shape, (20, 20), 0.10, 0.35)
+    artery_core, vein_core = np.zeros_like(artery), np.zeros_like(vein)
+    artery_core[20, 28:31] = True
+    vein_core[20, 9:12] = True
+    assert sorted(mask.tobytes() for mask in histogram_masks) == sorted(mask.tobytes() for mask in (
+        artery & section, vein & section, artery_core & section, vein_core & section,
+    ))
+
     for workflow in ("moments", "bandratio"):
         directory = manager.layout.ef_dir / "gif" / workflow
         assert {path.name for path in directory.iterdir()} == {
-            "scan_v_map.gif", "scan_histogramVelocityartery.gif", "scan_histogramVelocityvein.gif",
-            "scan_AVGflowVideoCombined.gif",
+            f"scan_{name}_{workflow}.gif" for name in (
+                "v_map", "histogramVelocityartery", "histogramVelocityvein", "AVGflowVideoCombined",
+            )
         }
         for path in directory.iterdir():
             with Image.open(path) as gif:

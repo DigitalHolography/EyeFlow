@@ -234,6 +234,67 @@ def test_clear_resets_the_combined_selection(tmp_path):
     assert app.holo_hd_status_var.get() == app.holo_dv_status_var.get() == ""
 
 
+@pytest.mark.parametrize("has_marker", [False, True])
+def test_folder_after_clear_skips_placeholder_without_a_run_folder(tmp_path, has_marker):
+    folder = tmp_path / "acquisitions"
+    holo = _write_input(folder, "scan")
+    expected_input = holo
+    if not has_marker:
+        holo.unlink()
+        expected_input = folder / holo.stem
+    placeholder = folder / "scna.holo"
+    placeholder.touch()
+    app = _app()
+    app.ui_services.file_dialogs.askopenfilenames.return_value = (str(placeholder),)
+    app.ui_services.file_dialogs.askdirectories.return_value = (str(folder),)
+    controller = RunController.__new__(RunController)
+    controller.app = app
+
+    controller.choose_holo_file()
+    _finish_discovery(app)
+    assert app.holo_hd_status_var.get() == "HD not found"
+    assert app.holo_dv_status_var.get() == "DV not found"
+
+    controller.clear_holo_inputs()
+    assert app.input_controller.run_snapshot() == ((), False, 0)
+    assert app.holo_input_var.get() == ""
+    assert app.holo_hd_status_var.get() == app.holo_dv_status_var.get() == ""
+
+    controller.choose_holo_folder()
+    _finish_discovery(app)
+    assert app.holo_hd_status_var.get() == "HD found"
+    assert app.holo_dv_status_var.get() == "DV found"
+    assert app.input_controller.selected_holo_paths() == [expected_input]
+    ready, _, skipped = app.input_controller.run_snapshot()
+    assert [item.layout.input_path for item in ready] == [expected_input]
+    assert skipped == 0
+
+
+def test_file_and_folder_pickers_resolve_a_marker_inside_its_run_folder(tmp_path):
+    marker = _write_input(tmp_path, "scan")
+    folder = tmp_path / marker.stem
+    holo = marker.rename(folder / marker.name)
+    app = _app()
+    app.ui_services.file_dialogs.askopenfilenames.return_value = (str(holo),)
+    app.ui_services.file_dialogs.askdirectories.return_value = (str(folder),)
+    controller = RunController.__new__(RunController)
+    controller.app = app
+
+    controller.choose_holo_file()
+    _finish_discovery(app)
+    selected = app.input_controller.run_snapshot()
+    assert len(selected[0]) == 1
+
+    controller.clear_holo_inputs()
+    controller.choose_holo_folder()
+    controller.choose_holo_file()
+    _finish_discovery(app)
+    assert app.input_controller.run_snapshot() == selected
+    assert app.input_controller.selected_holo_paths() == [holo]
+    assert app.holo_hd_status_var.get() == "HD found"
+    assert app.holo_dv_status_var.get() == "DV found"
+
+
 def test_text_lists_remain_a_standalone_input_when_adding_files_or_folders(tmp_path):
     first, second = _inputs(tmp_path)
     path_list = tmp_path / "inputs.txt"

@@ -11,16 +11,20 @@ from input_output.output_manager import OutputManager, OutputType
 from input_output.writers.artifact_names import prefixed_artifact_path
 
 
-def test_manager_prefixes_png_leaf_filename_once(tmp_path):
-    kind = OutputType.PNG
-    manager = OutputManager(
-        HoloRunLayout.from_holo(tmp_path / "scan.v2.holo")
-    ).for_artifact_namespace("moments")
-    expected = manager.dir_for(kind) / "nested" / f"scan.v2_plot.{kind.value}"
-    assert manager.path_for(kind, f"nested/plot.{kind.value}") == expected
-    assert manager.path_for(kind, f"nested/scan.v2_plot.{kind.value}") == expected
-    assert manager.path_for(kind, f"nested\\plot.{kind.value}") == expected
-    assert manager.path_for(kind).name.startswith("scan.v2_")
+@pytest.mark.parametrize("kind", [OutputType.PNG, OutputType.EPS, OutputType.GIF])
+def test_manager_names_workflow_images_once_even_in_nested_folders(tmp_path, kind):
+    shared = OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.v2.holo"))
+    manager = shared.for_artifact_namespace("moments", suffix="moments")
+    stem, extension = "scan.v2_plot_moments", kind.value
+    expected = manager.dir_for(kind) / "nested" / f"{stem}.{extension}"
+    assert manager.path_for(kind, f"nested/plot.{extension}") == expected
+    assert manager.path_for(kind, f"nested/{stem}.{extension}") == expected
+    assert manager.path_for(kind, f"nested\\plot.{extension}") == expected
+    assert manager.path_for(kind).name == f"scan.v2_output_moments.{extension}"
+    relocated = manager.for_artifact_namespace("bandratio")
+    assert relocated.path_for(kind, f"plot.{extension}") == relocated.dir_for(kind) / f"{stem}.{extension}"
+    assert shared.path_for(kind, f"plot.{extension}").name == f"scan.v2_plot.{extension}"
+    assert manager.path_for(OutputType.AVI, "plot.avi").name == "scan.v2_plot.avi"
     assert manager.path_for(OutputType.H5).name == "scan.v2_EF.h5"
 
 

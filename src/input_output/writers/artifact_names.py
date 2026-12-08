@@ -16,6 +16,17 @@ def prefixed_artifact_path(path: str | Path, stem: str) -> Path:
     return target.with_name(prefix + target.name)
 
 
+def suffixed_artifact_path(path: str | Path, suffix: str) -> Path:
+    """Append a filename suffix exactly once, before the extension."""
+    if not suffix or suffix in {".", ".."} or any(char in suffix for char in "/\\:"):
+        raise ValueError("An artifact suffix must be a nonempty filename component.")
+    target = Path(str(path).replace("\\", "/"))
+    ending = f"_{suffix}"
+    if target.stem.endswith(ending):
+        return target
+    return target.with_stem(target.stem + ending)
+
+
 def acquisition_stem(output, fallback: str = "eyeflow") -> str:
     """Resolve the actual run stem from an output namespace or manager."""
     manager = getattr(output, "manager", None) or output

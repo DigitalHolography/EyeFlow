@@ -144,7 +144,7 @@ def resolve_run_spec(
     effective_batch_root = (
         batch_root.expanduser().resolve()
         if batch_root is not None
-        else infer_batch_root([item.layout.holo_path for item in inputs])
+        else infer_batch_root([item.layout.root_dir for item in inputs])
     )
     with Logger.perf_stage("run/companion_path_snapshot"):
         requests = []

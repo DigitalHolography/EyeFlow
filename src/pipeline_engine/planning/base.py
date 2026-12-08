@@ -238,6 +238,7 @@ class ExecutionVariant:
     output_namespace: str
     artifact_namespace: str
     provenance: Mapping[str, object]
+    artifact_suffix: str | None = None
 
 
 def with_attrs(data: Any, attrs: dict[str, Any]) -> DatasetValue:

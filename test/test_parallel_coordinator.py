@@ -17,7 +17,7 @@ from runtime_process_fixtures import PROCESS_DESCRIPTOR
 
 from input_output.output_manager import OutputManager, OutputType
 from input_output.runs.layout import HoloRunLayout
-from pipeline_engine.planning.base import PipelineDescriptor
+from pipeline_engine.planning.base import ExecutionVariant, PipelineDescriptor
 from pipeline_engine.io.input.service import InputService, InputPolicy
 from pipeline_engine.output.output_model import OutputModel
 from pipeline_engine.resources import ResourceBudget
@@ -99,8 +99,9 @@ def test_coordinator_dependency_dispatch_uses_the_prefetch_availability_policy(m
         variables={},
     )
     if variant:
-        status.execution_variants = [SimpleNamespace(
-            name="moments", state={}, output_namespace="ProcessingMoments", artifact_namespace="moments", provenance={},
+        status.execution_variants = [ExecutionVariant(
+            name="moments", state={}, output_namespace="ProcessingMoments",
+            artifact_namespace="moments", provenance={}, artifact_suffix="moments",
         )]
         # A branch failure overrides a successful shared ancestor.
         status.shared_status["producer"] = "succeeded"
@@ -108,6 +109,10 @@ def test_coordinator_dependency_dispatch_uses_the_prefetch_availability_policy(m
         succeeded = runtime._run_variant_pipeline(
             pipeline, ("producer",), invocation, status, executor,
         )
+        if succeeded:
+            invocation.output_manager.for_artifact_namespace.assert_called_once_with(
+                "moments", suffix="moments",
+            )
         outcomes = status.branch_status["moments"]
     else:
         succeeded = runtime._run_shared_pipeline(

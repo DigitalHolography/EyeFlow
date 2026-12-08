@@ -448,7 +448,7 @@ def _run_variant_pipeline(
             execution_variant=variant,
             scope_variant_output=True,
             output_manager=invocation.output_manager.for_artifact_namespace(
-                variant.artifact_namespace,
+                variant.artifact_namespace, suffix=variant.artifact_suffix,
             ),
             product_inputs=executor.product_inputs(descriptor, variant.name),
             on_product_commit=partial(

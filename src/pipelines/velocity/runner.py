@@ -163,6 +163,7 @@ def _cycles(ctx):
                     output_namespace=root,
                     artifact_namespace=VELOCITY_WORKFLOW_FOLDERS[method],
                     provenance=provenance,
+                    artifact_suffix=VELOCITY_WORKFLOW_FOLDERS[method],
                 )
             )
         except Exception as exc:

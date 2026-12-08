@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 
 from .signal_inputs import (
+    HistogramData,
     histogram_matrix as _histogram_matrix,
+    vessel_histogram_masks,
 )
 from calculations.math.arrays import rescale as _rescale
 from input_output.writers.png import FigureArtifactWriter as FigureWriter
@@ -19,6 +21,7 @@ from .common import (
 )
 from .plotting import (
     _colorbar,
+    _horizontal_colorbar,
     _image_map,
     _matlab_vessel_colormap,
     _style_axes,
@@ -79,51 +82,34 @@ def _export_flow_maps(writer: FigureWriter, ctx: PulseFigureContext) -> list[Pat
     flow_rgb = _flow_rgb(ctx, velocity_avg_display, None)
     writer.save_image(flow_rgb, "v_map.png")
     paths.append(writer.path("v_map.png"))
-    hist_artery = _histogram_plot(
-        writer,
-        ctx,
-        velocity_map,
-        ctx.artery_section_mask,
-        "histogramVelocityartery.png",
-        "artery",
+    exclude = ctx.vessel_neighborhoods if ctx.velocity_semantics.method == "frequency_bands" else None
+    artery_mask, vein_mask = vessel_histogram_masks(
+        ctx.artery_section_mask, ctx.vein_section_mask, exclude=exclude,
     )
-    hist_vein = _histogram_plot(
-        writer,
-        ctx,
-        velocity_map,
-        ctx.vein_section_mask,
-        "histogramVelocityvein.png",
-        "vein",
-    )
-    paths.extend(hist_artery)
-    paths.extend(hist_vein)
-    paths.append(_combined_plot(writer, ctx, flow_rgb, velocity_map))
+    histogram_video = velocity_avg_display[None, :, :] if velocity_map is None else velocity_map
+    artery_histogram = _histogram_matrix(histogram_video, artery_mask)
+    vein_histogram = _histogram_matrix(histogram_video, vein_mask)
+    paths.extend(_histogram_plot(writer, ctx, artery_histogram, "histogramVelocityartery.png", "artery"))
+    paths.extend(_histogram_plot(writer, ctx, vein_histogram, "histogramVelocityvein.png", "vein"))
+    paths.append(_combined_plot(writer, ctx, flow_rgb, artery_histogram, vein_histogram))
     return paths
 
 def _histogram_plot(
     writer: FigureWriter,
     ctx: PulseFigureContext,
-    velocity_map: np.ndarray | None,
-    mask: np.ndarray,
+    histo: HistogramData,
     suffix: str,
     vessel: str,
 ) -> list[Path]:
-    if velocity_map is None:
-        velocity_map = _display_velocity(
-            np.asarray(
-                ctx.velocity.maps.velocity_average_masked,
-                dtype=np.float32,
-            )
-        )[None, :, :]
-    histo = _histogram_matrix(velocity_map, mask)
     fig, ax = _plt().subplots(figsize=(6.0, 2.75))
-    extent = [0, velocity_map.shape[0] * ctx.dt_seconds, histo.vmin, histo.vmax]
+    extent = [0, histo.counts.shape[1] * ctx.dt_seconds, histo.vmin, histo.vmax]
+    cmap = _vessel_histogram_colormap(vessel)
     ax.imshow(
         histo.counts,
         aspect="auto",
         origin="lower",
         extent=extent,
-        cmap=_vessel_histogram_colormap(vessel),
+        cmap=cmap,
         interpolation="nearest",
         vmin=0,
         vmax=histo.count_max,
@@ -132,7 +118,9 @@ def _histogram_plot(
     ax.set_xlabel("Time (s)")
     ax.set_ylabel(ctx.velocity_axis_label)
     _style_axes(ax)
-    return writer.save_figure_pair(fig, suffix)
+    paths = writer.save_figure_pair(fig, suffix)
+    colorbar = _horizontal_colorbar(cmap=cmap, vmin=0.0, vmax=1.0, label="Normalized probability")
+    return paths + writer.save_figure_pair(colorbar, f"{Path(suffix).stem}_colorbar.png")
 
 def _vessel_histogram_colormap(vessel: str):
     return _matlab_vessel_colormap(vessel)
@@ -154,7 +142,8 @@ def _combined_plot(
     writer: FigureWriter,
     ctx: PulseFigureContext,
     flow_rgb: np.ndarray,
-    velocity_map: np.ndarray | None,
+    artery_histogram: HistogramData,
+    vein_histogram: HistogramData,
 ) -> Path:
     fig = _plt().figure(figsize=(8.8, 5.5), constrained_layout=True)
     grid = fig.add_gridspec(
@@ -168,21 +157,10 @@ def _combined_plot(
     hist_axes = (fig.add_subplot(grid[0, 1]), fig.add_subplot(grid[1, 1]))
     map_ax.imshow(flow_rgb)
     map_ax.axis("off")
-    for ax, mask, title, vessel, xlabel in (
-        (hist_axes[0], ctx.artery_section_mask, "Artery", "artery", ""),
-        (hist_axes[1], ctx.vein_section_mask, "Vein", "vein", "Time (s)"),
+    for ax, histo, title, vessel, xlabel in (
+        (hist_axes[0], artery_histogram, "Artery", "artery", ""),
+        (hist_axes[1], vein_histogram, "Vein", "vein", "Time (s)"),
     ):
-        histogram_source = (
-            velocity_map
-            if velocity_map is not None
-            else _display_velocity(
-                np.asarray(ctx.velocity.maps.velocity_average_masked)
-            )[None, :, :]
-        )
-        histo = _histogram_matrix(
-            histogram_source,
-            mask,
-        )
         extent = [0, histo.counts.shape[1] * ctx.dt_seconds, histo.vmin, histo.vmax]
         ax.imshow(
             histo.counts,

@@ -17,6 +17,10 @@ A `sample.holo` marker normally identifies these companions and output:
 <parent>/sample/sample_EF/h5/sample_EF.h5
 ```
 
+The marker may also live at `<parent>/sample/sample.holo`, alongside the HD
+and DV directories. If both directory levels contain companion folders, the
+conventional layout with the run directory next to the marker takes precedence.
+
 Optional HD and DV JSON sidecars live beside their `h5` directories. The
 preferred HDF5 filename wins; if absent, exactly one valid `.h5` or `.hdf5`
 file is accepted. Normal runs require both companions. Folder discovery also
@@ -91,6 +95,15 @@ Calculations use native `(y, x)` masks alongside HD images. Output
 segmentation and 2-D maps flip Y once and transpose to EyeFlow's lower-left
 `(x, y)` frame. The output `dimDesc` records the published axes. Do not infer
 alignment from equal or swapped dimensions alone.
+
+Shared topology writes vessel neighborhoods for every velocity workflow.
+`/Segmentation/Artery/Mask/OuterNeighborhood` is the dilated artery mask XOR
+the artery mask. `/Segmentation/Artery/Mask/InnerNeighborhood` is the eroded
+artery mask XOR the artery mask. `/Segmentation/Vein/Mask/InnerNeighborhood`
+applies the same erosion rule to the vein mask. These masks use a 2-pixel disk
+and are stored as `uint8` 0/1 in the lower-left `(x, y)` frame. The artery PNGs
+use the native image orientation and live in `png/masks/` as
+`<stem>_outer_neighborhood.png` and `<stem>_inner_neighborhood.png`.
 
 ## Gap support and spectra
 
@@ -192,6 +205,20 @@ and timing analysis.
 When velocity analysis exports pulse figures, `f_bkg_map.png` shows the
 time-averaged background over the full field. `f_bkg_reconstructed_map.png`
 shows the same average in the filled region, where it has finite values.
+The full-field RMS frequency map `<stem>_f_map_<workflow>.png` has a grayscale
+colorbar in kHz saved as `<stem>_f_map_colorbar_<workflow>` in PNG and EPS.
+BandRatio writes `<stem>_artery_seg_map_bkg_inner_neighborhood_bandratio.png`
+and Doppler moments writes `<stem>_artery_seg_map_bkg_outer_neighborhood_moments.png`.
+Both overlays are saved in `png/bandratio/` and mark the neighborhood in pure
+green. The artery background maps and overlays fill the image frame without
+white padding.
+The BandRatio velocity histograms exclude each vessel's inner neighborhood
+from its analysis section for the standalone and combined figures, including
+GIFs. Sections with no remaining finite samples show empty histograms.
+Each workflow exports horizontal PNG and EPS colorbars for the artery and vein
+heatmaps as `<stem>_histogramVelocity{vessel}_colorbar_<workflow>`. A value of
+1 marks that vessel's largest bin count across the recording, and 0 marks an
+empty bin. The standalone and combined heatmaps use the same scale.
 
 Systole detection uses Doppler moments velocity for both workflows. A
 band-ratio-only run uses M0 and M2 for timing when available.
@@ -219,6 +246,8 @@ with `<stem>_`; the shared naming helper applies this once. Type directories
 (`png`, `gif`, `eps`, `avi`, `mp4`, `pdf`, `html`) are created when used. Reports and figures
 are selected by their producing pipelines; use their code for current page
 layout and artifact lists.
+Workflow-specific PNG, EPS, and GIF filenames end in `_moments` or `_bandratio`
+before the extension, including images in nested folders.
 
 The `temporal_aggregations` pipeline is enabled by default and writes three
 PNGs per HoloDoppler image video under `png/temporal_aggregations/<dataset>/`.

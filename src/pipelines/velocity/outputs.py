@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 import numpy as np
 
+from calculations.topology.morphology import dilate_background_mask, erode_background_mask
 from input_output.schema import EyeFlowOutputPaths
 from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_ROOTS
 from input_output.schema.output_payload import DatasetValue
@@ -13,7 +14,6 @@ from input_output.schema.provenance import processing_summary_keys
 from input_output.schema.serialization import serialize_spatial_image
 from retinal_source_data import VesselMasks
 
-from .background_masks import dilate_background_mask, erode_background_mask
 from .models import RetinalVelocity, RetinalVelocityData
 from .semantics import velocity_dataset_attrs
 

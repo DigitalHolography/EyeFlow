@@ -7,6 +7,7 @@ from unittest.mock import patch
 import h5py
 import numpy as np
 import pytest
+from PIL import Image
 from scipy import ndimage as ndi
 
 from app_settings import UserSettings
@@ -36,7 +37,7 @@ from pipelines.velocity.runner import _log_cardiac_cycle_warnings, detect_veloci
 from pipelines.velocity.signal_processing import build_velocity
 from pipelines.velocity_analysis import runner as velocity_analysis_runner
 from pipelines.velocity_analysis.analysis.filtering import lowpass_velocity_signals
-from pipelines.velocity_analysis.artifacts.figures import correlation, export
+from pipelines.velocity_analysis.artifacts.figures import correlation, export, flow_maps, frequency_maps
 from utils.logger import Logger
 
 
@@ -405,6 +406,83 @@ def test_band_ratio_publishes_signed_rms_velocity_products(tmp_path, inline_outp
         ):
             assert processing_path(product, band_root) in output
         assert output[band_root].visit(lambda name: name if name.endswith("_simple") else None) is None
+
+
+@pytest.mark.parametrize("selection", ["both", "doppler_moments"])
+def test_artery_overlay_pngs_match_the_workflow_h5_masks(
+    tmp_path, inline_output_service, monkeypatch, selection,
+):
+    shape = (32, 48)
+    artery = np.zeros(shape, dtype=bool)
+    artery[8:17, 26:39] = True
+    frames = np.ones((16, *shape), dtype=np.float32)
+    flat_field = np.zeros_like(frames)
+    flat_field[:, 6:-6, 6:-6] = 1
+    hd_path, dv_path = tmp_path / "HD.h5", tmp_path / "DV.h5"
+    with h5py.File(hd_path, "w") as hd:
+        hd["HD_parameters"] = json.dumps({
+            "sampling_freq": 100, "batch_stride": 1, "pixel_pitch": [20e-6, 20e-6],
+        })
+        hd["moment0"] = frames
+        hd["moment2"] = 4e6 * frames
+        hd["moment0ff"] = flat_field
+        hd[HD_BAND_LF_PATH] = frames
+        hd[HD_BAND_HF_PATH] = 2 * frames
+    with h5py.File(dv_path, "w") as dv:
+        dv[DV_ARTERY_MASK_PATH] = artery
+        dv[DV_VEIN_MASK_PATH] = np.zeros_like(artery)
+
+    monkeypatch.setattr(export, "EXPORTERS", (
+        frequency_maps._export_frequency_maps, flow_maps._export_flow_maps,
+    ))
+    monkeypatch.setattr(export, "export_cross_section_profile_artifacts", lambda *_: [])
+    layout = HoloRunLayout.from_holo(tmp_path / "scan.holo")
+    catalog, _ = load_pipeline_catalog()
+    output = run_pipelines_to_output(
+        output_manager=OutputManager(layout),
+        pipelines=[item for item in catalog if item.name in {"velocity", "topology_core", "velocity_analysis"}],
+        target_names=("velocity_analysis",), pipeline_options={"velocity_analysis": ()},
+        holodoppler_h5=hd_path, dopplerview_h5=dv_path,
+        settings=UserSettings(values={"velocity_estimation_method": selection}),
+    )
+
+    with h5py.File(output) as h5:
+        png_root = layout.ef_dir / "png"
+        overlay_dir = png_root / "bandratio"
+        overlays = [("moments", "outer", "OuterNeighborhood")]
+        if selection == "both":
+            overlays.append(("bandratio", "inner", "InnerNeighborhood"))
+        assert set(png_root.rglob("scan_artery_seg_map_bkg*neighborhood*.png")) == {
+            overlay_dir / f"scan_artery_seg_map_bkg_{side}_neighborhood_{workflow}.png"
+            for workflow, side, _ in overlays
+        }
+        for workflow, side, dataset in overlays:
+            png_dir = png_root / workflow
+            with Image.open(png_dir / f"scan_artery_seg_map_bkg_{workflow}.png") as image:
+                original = np.asarray(image.convert("RGB"))
+            with Image.open(overlay_dir / f"scan_artery_seg_map_bkg_{side}_neighborhood_{workflow}.png") as image:
+                overlay = np.asarray(image.convert("RGB"))
+            assert original.shape == overlay.shape
+            for image in (original, overlay):
+                assert not np.any(image[[0, -1], :, :])
+                assert not np.any(image[:, [0, -1], :])
+            green = np.all(overlay == (0, 255, 0), axis=-1)
+            assert green.any()
+            np.testing.assert_array_equal(overlay[~green], original[~green])
+            centers_y = ((np.arange(shape[0]) + 0.5) * green.shape[0] / shape[0]).astype(int)
+            centers_x = ((np.arange(shape[1]) + 0.5) * green.shape[1] / shape[1]).astype(int)
+            expected = h5[f"Segmentation/Artery/Mask/{dataset}"][:].T[::-1]
+            np.testing.assert_array_equal(green[np.ix_(centers_y, centers_x)], expected)
+            eps_dir = layout.ef_dir / "eps" / workflow
+            with Image.open(png_dir / f"scan_f_map_colorbar_{workflow}.png") as colorbar:
+                assert colorbar.width > colorbar.height
+            assert (eps_dir / f"scan_f_map_colorbar_{workflow}.eps").read_bytes().startswith(b"%!PS-Adobe")
+            for vessel in ("artery", "vein"):
+                name = f"scan_histogramVelocity{vessel}_colorbar_{workflow}"
+                with Image.open(png_dir / f"{name}.png") as colorbar:
+                    assert colorbar.width > colorbar.height
+                eps = eps_dir / f"{name}.eps"
+                assert eps.read_bytes().startswith(b"%!PS-Adobe")
 
 
 def _cardiac_cycle():

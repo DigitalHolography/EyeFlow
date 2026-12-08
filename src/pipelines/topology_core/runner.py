@@ -11,6 +11,11 @@ from calculations.topology.capillary import (
     GAPS_CUTOFF_DIAMETER_WIDTH_FRACTION,
     capillary_disc_support,
 )
+from calculations.topology.morphology import (
+    DEFAULT_BACKGROUND_MASK_RADIUS_PX,
+    dilate_background_mask,
+    erode_background_mask,
+)
 from calculations.topology.optic_disc import DEFAULT_OPTIC_DISC_DIAMETER_MM
 from calculations.vessel_segments.sampling import (
     SegmentSamplingPlan,
@@ -32,10 +37,12 @@ from utils.logger import Logger
 
 from .gap_masks import gaps_from_m0ff
 from .outputs import (
+    VesselNeighborhoods,
     pack_capillary_analysis_zones,
     pack_gap_mask,
     pack_topology_outputs,
     pack_rotated_segment_masks,
+    pack_vessel_neighborhoods,
 )
 
 TOPOLOGY_CORE_STATE = "topology_core.prepared"
@@ -55,6 +62,21 @@ def _gaps(ctx):
         outputs.update(pack_capillary_analysis_zones(legacy, disc))
     accepted_zones, _ = ctx.dag.handoff("gaps", (zones, outputs))
     ctx.state.set(CAPILLARY_ANALYSIS_ZONES_STATE, accepted_zones)
+
+
+def _vessel_neighborhoods(ctx):
+    vessels = ctx.dag.require("inputs").segmentation.vessels
+    artery, vein = vessels.artery, vessels.vein
+    radius = DEFAULT_BACKGROUND_MASK_RADIUS_PX
+    masks = VesselNeighborhoods(
+        artery_outer=dilate_background_mask(artery, radius) ^ artery,
+        artery_inner=erode_background_mask(artery, radius) ^ artery,
+        vein_inner=erode_background_mask(vein, radius) ^ vein,
+    )
+    ctx.dag.handoff("vessel_neighborhoods", masks)
+    if ctx.output.available:
+        ctx.output.write_png(masks.artery_outer, "masks/outer_neighborhood.png")
+        ctx.output.write_png(masks.artery_inner, "masks/inner_neighborhood.png")
 
 
 def _sampling(ctx):
@@ -111,6 +133,9 @@ def topology_graph(*, options=()):
             InputUse("dv.vessels", InputAccess.SMALL),
             InputUse("dv.optional_segmentation", InputAccess.SMALL, optional=True),
         )),
+        StageSpec("vessel_neighborhoods", _vessel_neighborhoods, requires=("inputs",),
+                  products=(ProductSpec("vessel_neighborhoods", pack=pack_vessel_neighborhoods,
+                                        exposed=True),)),
         StageSpec("gaps", _gaps, requires=("inputs",),
                   # A present flat-field video is always consumed by this stage.
                   # Its existing missing-video fallback remains in _prepare_gap_masks.

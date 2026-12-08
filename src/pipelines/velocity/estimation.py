@@ -13,6 +13,11 @@ from time import perf_counter
 import numpy as np
 
 from calculations.topology import annulus_mask
+from calculations.topology.morphology import (
+    DEFAULT_BACKGROUND_MASK_RADIUS_PX,
+    dilate_background_mask,
+    erode_background_mask,
+)
 from input_output.schema import HD_BAND_HF_PATH, HD_BAND_LF_PATH, ImageMaps
 from runtime_limits import cap_parallel_jobs
 from utils.logger import Logger
@@ -25,7 +30,6 @@ from velocity_calibration import (
     validate_band_ratio_frequency_scale_hz,
 )
 
-from .background_masks import dilate_background_mask, erode_background_mask
 from .models import (
     RetinalVelocityData,
     RetinalVelocityMaps,
@@ -39,7 +43,6 @@ DOPPLER_MOMENTS_METHOD = "doppler_moments"
 FREQUENCY_BANDS_METHOD = "frequency_bands"
 FREQUENCY_BAND_LF_PATH = f"/{HD_BAND_LF_PATH}"
 FREQUENCY_BAND_HF_PATH = f"/{HD_BAND_HF_PATH}"
-DEFAULT_BACKGROUND_MASK_RADIUS_PX = 2
 INPAINTING_RADIUS = 5
 _BAND_TELEA_WORKING_PEAK = 1000.0
 _BACKGROUND_RANGE_TOLERANCE_FRACTION = 0.05

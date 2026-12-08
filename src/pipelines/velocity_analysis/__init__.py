@@ -1,6 +1,7 @@
 """Selectable velocity analysis products."""
 
 from pipeline_engine import PipelineOption, pipeline
+from pipeline_engine.product_exchange import ProductRequirement
 
 from .runner import velocity_analysis
 from .models import VelocityAnalysis
@@ -14,6 +15,8 @@ from .runner import run_velocity_analysis, velocity_analysis_graph
     ),
     requires=["numpy", "h5py", "scipy", "skimage", "matplotlib", "PIL"],
     dag_requires=["velocity", "prepared_topology"],
+    product_requires=[ProductRequirement(alias="vessel_neighborhoods", producer_pipeline="topology_core",
+                                         product="vessel_neighborhoods")],
     dag_produces=["velocity_analysis"],
     options=[
         PipelineOption(

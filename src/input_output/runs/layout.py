@@ -50,7 +50,16 @@ class HoloRunLayout:
     ) -> "HoloRunLayout":
         path = _absolute(Path(holo_path).expanduser())
         root = _absolute(Path(output_root).expanduser()) if output_root else path.parent
-        return cls(_holo_path=path, _stem=path.stem, _root_dir=root / path.stem)
+        stem = path.stem
+        run_dir = root / stem
+        if (
+            output_root is None
+            and os.path.normcase(root.name) == os.path.normcase(stem)
+            and _has_companion_folder(root, stem)
+            and not _has_companion_folder(run_dir, stem)
+        ):
+            run_dir = root
+        return cls(_holo_path=path, _stem=stem, _root_dir=run_dir)
 
     @classmethod
     def from_run_directory(cls, directory: str | Path) -> "HoloRunLayout":
@@ -185,6 +194,10 @@ class HoloRunLayout:
                               and entry.is_file() and h5py.is_hdf5(entry.path))
         except (FileNotFoundError, NotADirectoryError):
             return []
+
+
+def _has_companion_folder(run_dir: Path, stem: str) -> bool:
+    return any((run_dir / f"{stem}_{schema.companion_suffix}").is_dir() for schema in INPUT_LAYOUTS)
 
 
 def _absolute(path: Path) -> Path:

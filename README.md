@@ -60,10 +60,10 @@ own HD/DV companions and writes its results beside that run by default.
 
 In the GUI, drag and drop multiple `.holo` files and/or folders. Folders are
 searched recursively, and overlapping selections are deduplicated. **Add files /
-list** opens the standard Windows multi-file dialog. **Add folder** opens the
-native folder dialog: double-click folders to browse, or select a folder and
-confirm it to include all `.holo` files below it. Both actions add to the current
-selection, so files and folders from different directories/drives can coexist.
+list** opens the standard Windows multi-file dialog. **Add folders** opens the
+native folder dialog. Folder scans include `.holo` files that have a matching
+run directory. Both actions add to the current selection, so files and folders
+from different directories/drives can coexist.
 Repeat either action to add more inputs; **Clear** starts over. Selecting a
 `.txt` list replaces the current selection, and adding files/folders replaces
 a previously selected text list.
@@ -77,7 +77,7 @@ skipped and reported in the run log.
 Folder discovery also works without `.holo` files. Select a run directory such
 as `sample/`, or a parent containing several runs, provided each run directory
 contains matching `sample_HD/` and `sample_DV/` subdirectories. Existing
-`sample_EF/` and `sample_AE/` folders are optional. This works with **Add folder**,
+`sample_EF/` and `sample_AE/` folders are optional. This works with **Add folders**,
 drag-and-drop, and CLI folder inputs. HD/DV HDF5 files are validated as usual;
 no placeholder `.holo` file is created. Mixed marker and folder selections are
 deduplicated, and results remain under `sample/sample_EF/` by default.
@@ -92,6 +92,10 @@ sample/
   sample_HD/h5/sample_HD_output.h5
   sample_DV/h5/sample_DV.h5
 ```
+
+`sample.holo` can also sit inside `sample/` alongside `sample_HD/` and
+`sample_DV/`. Selecting either the file or its run folder finds the same
+acquisition.
 
 Normal runs require both companions. HD volumes use `(frame, y, x)` axes. DV
 provides `(y, x)` artery and vein masks under
