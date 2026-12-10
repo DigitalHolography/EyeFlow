@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 from scipy import ndimage as ndi
 
@@ -199,7 +201,7 @@ def _resample_rotate_values(
     *,
     return_device: bool = False,
 ):
-    matrix, offset = _fused_affine_mapping(
+    matrix, offset = _cached_fused_affine_mapping(
         values.ndim,
         values.shape[-1],
         output_side_pixels,
@@ -370,6 +372,14 @@ def _fused_affine_mapping(
     matrix[-2:, -2:] = rotation / zoom
     offset = np.zeros(ndim, dtype=np.float64)
     offset[-2:] = spatial_offset
+    return matrix, offset
+
+
+@lru_cache(maxsize=2048)
+def _cached_fused_affine_mapping(ndim, source_side, interpolated_side, canvas_side, angle_degrees):
+    matrix, offset = _fused_affine_mapping(ndim, source_side, interpolated_side, canvas_side, angle_degrees)
+    matrix.setflags(write=False)
+    offset.setflags(write=False)
     return matrix, offset
 
 

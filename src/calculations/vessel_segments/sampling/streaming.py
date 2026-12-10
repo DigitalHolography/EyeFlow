@@ -13,7 +13,7 @@ from calculations.compute_backend import optional_cupy_backend
 from runtime_limits import cap_parallel_jobs
 from utils.logger import Logger
 
-from .extraction import extract_segment
+from .extraction import _extract_window, _normalized_spatial_axes, _segment_window
 from .models import (
     SampledSegmentChunk,
     SampledSegmentChunks,
@@ -64,9 +64,7 @@ def prepare_segment_chunks(
 
     topology = prepared_topology.native
     frame_count = int(data_map.shape[0])
-    valid_indexes = np.argwhere(
-        topology.valid_segments & np.isfinite(prepared_topology.rotation_degrees)
-    )
+    valid_indexes = prepared_topology.valid_indexes()
     if len(valid_indexes) == 0:
         return
     component_count = _component_count(data_map.shape, spatial_axes)
@@ -100,6 +98,15 @@ def prepare_segment_chunks(
     else:
         frame_bounds = [*range(0, frame_count, chunk_frames), frame_count]
     frame_ranges = list(zip(frame_bounds, frame_bounds[1:]))
+    ndim = len(data_map.shape)
+    axes = _normalized_spatial_axes(ndim, spatial_axes)
+    assert tuple(data_map.shape[axis] for axis in axes) == topology.spatial_shape
+    native_side = topology.window_side_pixels
+    windows = {
+        (int(ring), int(branch)): _segment_window(topology, (ring, branch), ndim, axes, native_side)
+        for ring, branch in valid_indexes
+    } if native_side else {}
+    side = prepared_topology.interpolated_masks.shape[-1]
     jobs = [
         (int(ring), int(branch), start, stop)
         for ring, branch in valid_indexes
@@ -130,17 +137,10 @@ def prepare_segment_chunks(
             context_stop = output_stop
             source = _frame_slice(data_map, context_start, context_stop)
         extract_started = perf_counter()
-        extracted = extract_segment(
-            source,
-            topology,
-            ring,
-            branch,
-            spatial_axes=spatial_axes,
-        )
+        extracted = _extract_window(source, axes, native_side, windows.get((ring, branch)))
         transform_started = perf_counter()
         backend = optional_cupy_backend() if keep_on_device else None
         angle = float(prepared_topology.rotation_degrees[ring, branch])
-        side = prepared_topology.interpolated_masks.shape[-1]
         interpolated_for_mask = None
         if transform_mode == "fused":
             rotated = resample_rotate_segment(

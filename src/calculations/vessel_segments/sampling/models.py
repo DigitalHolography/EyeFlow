@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from hashlib import blake2b
 from typing import NamedTuple
 
 import numpy as np
@@ -24,6 +25,38 @@ class SegmentSamplingPlan:
     rotation_degrees: np.ndarray
     interpolated_masks: np.ndarray
     rotated_masks: np.ndarray
+    _spatial_fingerprint: bytes | None = field(default=None, init=False, repr=False, compare=False)
+
+    def _spatial_arrays(self):
+        native = self.native
+        return (
+            native.labels, native.branch_ids, native.centerline, native.annulus_masks,
+            native.segment_masks, native.segment_centers_xy, native.window_bounds_xyxy,
+            native.optic_disc_mask, native.delta_radius, self.rotation_degrees,
+            self.interpolated_masks, self.rotated_masks,
+        )
+
+    def freeze_spatial_fingerprint(self) -> None:
+        """Seal the finalized arrays and retain their identity in managed snapshots."""
+        if self._spatial_fingerprint is None:
+            for array in self._spatial_arrays():
+                if array is not None:
+                    array.setflags(write=False)
+            object.__setattr__(self, "_spatial_fingerprint", self.spatial_fingerprint())
+
+    def spatial_fingerprint(self) -> bytes:
+        """Identify the plan's spatial arrays, hashing mutable plans on demand."""
+        if self._spatial_fingerprint is not None:
+            return self._spatial_fingerprint
+        digest = blake2b(digest_size=32)
+        for array in self._spatial_arrays():
+            if array is None:
+                digest.update(b"None")
+                continue
+            values = np.ascontiguousarray(array)
+            digest.update(repr((values.shape, values.dtype.str)).encode("ascii"))
+            digest.update(values.view(np.uint8))
+        return digest.digest()
 
     @property
     def segment_shape(self) -> tuple[int, int]:

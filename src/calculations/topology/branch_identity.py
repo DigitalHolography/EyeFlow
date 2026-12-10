@@ -72,6 +72,7 @@ def label_vessel_branches(
     *,
     small_branch_pixels: int = LOW_RES_SMALL_BRANCH_PIXELS,
     strel_size: int = STREL_SIZE,
+    optic_disc_mask: np.ndarray | None = None,
 ) -> BranchIdentityResult:
     """Label branches outside the centered circular optic-disc cutoff.
 
@@ -83,15 +84,15 @@ def label_vessel_branches(
     if vessel.ndim != 2:
         raise ValueError("vessel_mask must be a 2-D array.")
     settings.set_image(vessel.shape, optic_disc.center)
-    fallback_radius = float(settings.inner_radius_frac) * settings.radius_scale_pixels()
-    disc = optic_disc.centered_circle_mask_for(
-        vessel.shape,
-        fallback_radius_pixels=fallback_radius,
-    )
+    if optic_disc_mask is None:
+        fallback_radius = float(settings.inner_radius_frac) * settings.radius_scale_pixels()
+        optic_disc_mask = optic_disc.centered_circle_mask_for(
+            vessel.shape, fallback_radius_pixels=fallback_radius,
+        )
     stages = _branch_identity_stages(
         vessel,
         settings,
-        optic_disc_mask=disc,
+        optic_disc_mask=optic_disc_mask,
         small_branch_pixels=small_branch_pixels,
         strel_size=strel_size,
     )
@@ -119,7 +120,8 @@ def _branch_identity_stages(
         )
     section = settings.annulus_mask(0.0, settings.outer_radius_frac)
     section &= ~disc
-    skeleton = skeletonize(vessel)
+    # The skeletonizer's native buffer requires writable input.
+    skeleton = skeletonize(np.require(vessel, requirements=("C", "W")))
 
     branch_points = _branch_points(skeleton, min_arm_pixels=small_branch_pixels)
     branch_footprint = disk(max(0, int(strel_size))).astype(bool, copy=False)

@@ -31,9 +31,17 @@ from pipeline_engine.data.storage import ProductStorage  # noqa: E402
 
 class H5WriterTests(unittest.TestCase):
     def test_runtime_typed_sources_read_small_fields_once(self) -> None:
+        from input_output.readers.canonical import load_retinal_source_data
+        from input_output.schema.holodoppler import HD_BAND_HF_PATH, HD_BAND_LF_PATH
+
         with h5py.File("cached_inputs.h5", "w", driver="core", backing_store=False) as h5file:
-            h5file.create_dataset("HD_parameters", data=json.dumps({"sampling_freq": 1000}))
+            h5file.create_dataset("HD_parameters", data=json.dumps({
+                "sampling_freq": 1000, "batch_stride": 2, "pixel_pitch": [20e-6, 20e-6],
+            }))
             h5file.create_dataset("segmentation/Retina/artery_mask", data=np.ones((2, 3)))
+            h5file.create_dataset("segmentation/Retina/vein_mask", data=np.zeros((2, 3)))
+            for name in ("moment0", "moment2", HD_BAND_LF_PATH, HD_BAND_HF_PATH):
+                h5file.create_dataset(name, data=np.ones((4, 2, 3)))
             reader = RawH5SourceReader(h5file=h5file, label="source")
             inputs = PipelineInputSource(reader, {})
             with patch.object(reader, "value", wraps=reader.value) as read_value:
@@ -49,6 +57,26 @@ class H5WriterTests(unittest.TestCase):
                 first[:] = 0
                 self.assertTrue(np.all(dv.retinal_artery_mask()))
                 self.assertEqual(1, read_array.call_count)
+
+            with (
+                patch.object(dv, "optic_disc_measurements", wraps=dv.optic_disc_measurements) as resolve_disc,
+                patch.object(hd, "_resolve_frequency_bands", wraps=hd._resolve_frequency_bands) as resolve_bands,
+            ):
+                moments = load_retinal_source_data(hd, dv, include_spectrograms=False)
+                bands = load_retinal_source_data(
+                    hd, dv, velocity_estimation_method="frequency_bands", include_spectrograms=False,
+                )
+                self.assertIs(moments.holodoppler, bands.holodoppler)
+                self.assertIs(moments.segmentation, bands.segmentation)
+                self.assertFalse(bands.segmentation.vessels.artery.flags.writeable)
+                self.assertIs(bands.image_maps.band_lf, hd.frequency_bands()[0])
+                resolve_bands.assert_called_once()
+                resolve_disc.assert_called_once()
+
+                transposed, metadata = dv.aligned_segmentation((3, 2), 0.02)
+                self.assertEqual(transposed.vessels.artery.shape, (3, 2))
+                self.assertTrue(metadata.spatial_axes_swapped_to_match_hd)
+                self.assertEqual(resolve_disc.call_count, 2)
 
     def test_default_compression_preserves_float32_bits(self) -> None:
         values = np.tile(

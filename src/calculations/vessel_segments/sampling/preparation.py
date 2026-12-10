@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import replace
+from functools import cache as memoize
 
 import numpy as np
 from scipy import ndimage as ndi
@@ -12,6 +13,7 @@ from calculations.topology.geometry import AnnulusGeometry
 from calculations.topology.optic_disc import OpticDisc
 from calculations.topology.orientation import determine_segment_rotations
 from calculations.topology.segments import (
+    SegmentAnnuli,
     build_segment_topology,
     resize_segment_topology_windows,
 )
@@ -31,6 +33,7 @@ def prepare_sampling_plan(
     output_side_pixels: int = 128,
     window_size_percentile_kept: float = 0.95,
     window_side_pixels: int | None = None,
+    annuli: SegmentAnnuli | None = None,
 ) -> SegmentSamplingPlan:
     """Build segment geometry, orientations, and uniform masks once."""
 
@@ -40,6 +43,7 @@ def prepare_sampling_plan(
         settings,
         window_size_percentile_kept=window_size_percentile_kept,
         window_side_pixels=window_side_pixels,
+        annuli=annuli,
     )
     rotation_degrees = determine_segment_rotations(topology)
     interpolated_masks = interpolate_segment_masks(
@@ -82,21 +86,20 @@ def prepare_sampling_plans(
     settings.set_image(image_shape, optic_disc.center)
     disc = _topology_optic_disc_mask(optic_disc, image_shape, settings)
 
-    if window_side_pixels is not None:
-        return {
-            name: _cached_topology(
-                name,
-                mask,
-                optic_disc,
-                settings,
-                source_id=source_id,
-                cache=cache,
-                output_side_pixels=output_side_pixels,
-                window_size_percentile_kept=window_size_percentile_kept,
-                window_side_pixels=window_side_pixels,
-            )
-            for name, mask in masks.items()
-        }
+    @memoize
+    def get_annuli() -> SegmentAnnuli:
+        return SegmentAnnuli.prepare(settings, disc)
+
+    keys = {} if cache is None else {
+        name: topology_cache_key(
+            source_id, name, mask, disc, settings,
+            optic_disc_center=optic_disc.center,
+            output_side_pixels=output_side_pixels,
+            window_size_percentile_kept=window_size_percentile_kept,
+            window_side_pixels=window_side_pixels,
+        )
+        for name, mask in masks.items()
+    }
 
     initial = {
         name: _cached_topology(
@@ -104,14 +107,17 @@ def prepare_sampling_plans(
             mask,
             optic_disc,
             settings,
-            source_id=source_id,
+            get_annuli=get_annuli,
             cache=cache,
+            cache_key=keys.get(name),
             output_side_pixels=output_side_pixels,
             window_size_percentile_kept=window_size_percentile_kept,
-            window_side_pixels=None,
+            window_side_pixels=window_side_pixels,
         )
         for name, mask in masks.items()
     }
+    if window_side_pixels is not None:
+        return initial
     shared_side = _shared_window_side(initial, window_size_percentile_kept)
     prepared_topologies = {
         name: (
@@ -127,16 +133,9 @@ def prepare_sampling_plans(
     }
     if cache is not None:
         for name, prepared in prepared_topologies.items():
-            key = topology_cache_key(
-                source_id, name, masks[name], disc, settings,
-                optic_disc_center=optic_disc.center,
-                output_side_pixels=output_side_pixels,
-                window_size_percentile_kept=window_size_percentile_kept,
-                window_side_pixels=None,
-            )
             # Cache the final joint-window geometry, not just the initial
             # per-vessel geometry, so every pipeline reuses the same objects.
-            cache[key] = prepared
+            cache[keys[name]] = prepared
     Logger.log(f"Prepared topology: vessels={tuple(masks)}, shared_window={shared_side}px.")
     return prepared_topologies
 
@@ -281,30 +280,15 @@ def _cached_topology(
     optic_disc: OpticDisc,
     settings: AnnulusGeometry,
     *,
-    source_id: str,
+    get_annuli: Callable[[], SegmentAnnuli],
     cache: MutableMapping[TopologyCacheKey, object] | None,
+    cache_key: TopologyCacheKey | None,
     output_side_pixels: int,
     window_size_percentile_kept: float,
     window_side_pixels: int | None,
 ) -> SegmentSamplingPlan:
-    optic_disc_mask = _topology_optic_disc_mask(
-        optic_disc,
-        vessel_mask.shape,
-        settings,
-    )
-    key = topology_cache_key(
-        source_id,
-        vessel_name,
-        vessel_mask,
-        optic_disc_mask,
-        settings,
-        optic_disc_center=optic_disc.center,
-        output_side_pixels=output_side_pixels,
-        window_size_percentile_kept=window_size_percentile_kept,
-        window_side_pixels=window_side_pixels,
-    )
-    if cache is not None:
-        found = cache.get(key)
+    if cache is not None and cache_key is not None:
+        found = cache.get(cache_key)
         if found is not None:
             if not isinstance(found, SegmentSamplingPlan):
                 raise TypeError("Topology cache values must be SegmentSamplingPlan.")
@@ -322,9 +306,10 @@ def _cached_topology(
         output_side_pixels=output_side_pixels,
         window_size_percentile_kept=window_size_percentile_kept,
         window_side_pixels=window_side_pixels,
+        annuli=get_annuli(),
     )
-    if cache is not None:
-        cache[key] = prepared
+    if cache is not None and cache_key is not None:
+        cache[cache_key] = prepared
     return prepared
 
 

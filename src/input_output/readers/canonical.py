@@ -57,6 +57,23 @@ def load_retinal_source_data(
         )
         spatial_reference = image_maps.moment0
     spatial_shape = tuple(int(size) for size in spatial_reference.shape[-2:])
+    metadata = hd.metadata()
+    align_segmentation = getattr(dv, "aligned_segmentation", None)
+    if align_segmentation is None:
+        segmentation, dv_metadata = _read_aligned_segmentation(dv, spatial_shape, metadata.pixel_pitch.isotropic_mm)
+    else:
+        segmentation, dv_metadata = align_segmentation(spatial_shape, metadata.pixel_pitch.isotropic_mm)
+    return RetinalSourceData(
+        image_maps=image_maps,
+        segmentation=segmentation,
+        holodoppler=metadata,
+        doppler_view=dv_metadata,
+        velocity_estimation_method=method,
+        band_ratio_frequency_scale_hz=frequency_scale_hz,
+    )
+
+
+def _read_aligned_segmentation(dv, spatial_shape, pixel_pitch_mm):
     artery_mask, artery_swapped = align_mask(
         dv.retinal_artery_mask(),
         spatial_shape,
@@ -69,7 +86,6 @@ def load_retinal_source_data(
         swapped=artery_swapped,
     )
     dv_spatial_shape = spatial_shape[::-1] if artery_swapped else spatial_shape
-    metadata = hd.metadata()
     disc_values = dv.optic_disc_measurements()
     optic_disc = OpticDisc.from_measurements(
         mask=disc_values.mask,
@@ -77,7 +93,7 @@ def load_retinal_source_data(
         width=disc_values.width,
         height=disc_values.height,
         image_shape=dv_spatial_shape,
-        pixel_pitch_mm=metadata.pixel_pitch.isotropic_mm,
+        pixel_pitch_mm=pixel_pitch_mm,
     )
     if artery_swapped:
         optic_disc = optic_disc.transposed()
@@ -104,9 +120,8 @@ def load_retinal_source_data(
         "choroid_vessel_mask",
         swapped=artery_swapped,
     )
-    return RetinalSourceData(
-        image_maps=image_maps,
-        segmentation=RetinalSegmentation(
+    return (
+        RetinalSegmentation(
             vessels=VesselMasks(
                 artery=artery_mask,
                 vein=source_vein_mask,
@@ -117,12 +132,9 @@ def load_retinal_source_data(
             ),
             optic_disc=optic_disc,
         ),
-        holodoppler=metadata,
-        doppler_view=DopplerViewMetadata(
+        DopplerViewMetadata(
             spatial_axes_swapped_to_match_hd=artery_swapped,
         ),
-        velocity_estimation_method=method,
-        band_ratio_frequency_scale_hz=frequency_scale_hz,
     )
 
 

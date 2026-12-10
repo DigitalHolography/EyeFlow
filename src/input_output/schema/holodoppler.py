@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from functools import cached_property
 
 from input_output.readers.nodes import is_dataset
 import numpy as np
@@ -111,6 +112,14 @@ class HolodopplerSource(TypedSource):
     def frequency_bands(self):
         """Return the first/last PSD videos sorted by numeric frequency bounds."""
 
+        return self._cached_frequency_bands if self._cache_parameters else self._resolve_frequency_bands()
+
+    @cached_property
+    def _cached_frequency_bands(self):
+        return self._resolve_frequency_bands()
+
+    def _resolve_frequency_bands(self):
+
         bands = []
         for path in self._reader.keys():
             match = HD_BAND_NAME_PATTERN.fullmatch(path)
@@ -151,6 +160,13 @@ class HolodopplerSource(TypedSource):
         return float(frequency)
 
     def timing(self) -> HolodopplerTiming:
+        return self._cached_timing if self._cache_parameters else self._resolve_timing()
+
+    @cached_property
+    def _cached_timing(self) -> HolodopplerTiming:
+        return self._resolve_timing()
+
+    def _resolve_timing(self) -> HolodopplerTiming:
         parameters = self._parameters() or {}
         sampling_freq = scalar_from_value(parameters.get(HD_SAMPLING_FREQ_KEY))
         batch_stride = scalar_from_value(parameters.get(HD_BATCH_STRIDE_KEY))
@@ -228,6 +244,14 @@ class HolodopplerSource(TypedSource):
     def pixel_pitch(self) -> PixelPitch:
         """Return the native ``(x, y)`` pixel pitch from ``HD_parameters``."""
 
+        return self._cached_pixel_pitch if self._cache_parameters else self._resolve_pixel_pitch()
+
+    @cached_property
+    def _cached_pixel_pitch(self) -> PixelPitch:
+        return self._resolve_pixel_pitch()
+
+    def _resolve_pixel_pitch(self) -> PixelPitch:
+
         parameters = self._parameters()
         if parameters is None:
             raise KeyError("Missing Holodoppler dataset 'HD_parameters'.")
@@ -268,6 +292,14 @@ class HolodopplerSource(TypedSource):
 
     def metadata(self) -> HolodopplerMetadata:
         """Return all Holodoppler acquisition metadata used by EyeFlow."""
+
+        return self._cached_metadata if self._cache_parameters else self._resolve_metadata()
+
+    @cached_property
+    def _cached_metadata(self) -> HolodopplerMetadata:
+        return self._resolve_metadata()
+
+    def _resolve_metadata(self) -> HolodopplerMetadata:
 
         return HolodopplerMetadata(
             timing=self.timing(),

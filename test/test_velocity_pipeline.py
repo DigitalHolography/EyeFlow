@@ -441,6 +441,14 @@ def test_vessel_overlay_pngs_match_the_workflow_neighborhood_masks(
         frequency_maps._export_frequency_maps, flow_maps._export_flow_maps,
     ))
     monkeypatch.setattr(export, "export_cross_section_profile_artifacts", lambda *_: [])
+    reduce_background = velocity_analysis_runner.temporal_mean_image
+    background_reads = []
+
+    def count_background_read(volume):
+        background_reads.append(volume.name)
+        return reduce_background(volume)
+
+    monkeypatch.setattr(velocity_analysis_runner, "temporal_mean_image", count_background_read)
     layout = HoloRunLayout.from_holo(tmp_path / "scan.holo")
     catalog, _ = load_pipeline_catalog()
     run_pipelines_to_output(
@@ -450,6 +458,7 @@ def test_vessel_overlay_pngs_match_the_workflow_neighborhood_masks(
         holodoppler_h5=hd_path, dopplerview_h5=dv_path,
         settings=UserSettings(values={"velocity_estimation_method": selection}),
     )
+    assert background_reads == ["/moment0ff"]
 
     png_root = layout.ef_dir / "png"
     overlay_dir = png_root / "bandratio"

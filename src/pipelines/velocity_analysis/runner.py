@@ -515,9 +515,19 @@ def _moment0ff_background(ctx, spatial_shape: tuple[int, int]) -> np.ndarray | N
             raise ValueError(f"expected nonempty frames with spatial shape {spatial_shape}, got {volume.shape}")
         if volume.dtype.kind not in "iuf":
             raise TypeError(f"expected real numeric intensities, got {volume.dtype}")
+        cache = getattr(ctx, "computation_cache", None)
+        dataset_id = getattr(volume, "id", None)
+        key = ("velocity_analysis.moment0ff_background", dataset_id, spatial_shape)
+        if cache is None or dataset_id is None:
+            key = None
+        if key is not None and key in cache:
+            return cache[key]
         background = temporal_mean_image(volume)
         if not np.isfinite(background).any():
             raise ValueError("no finite intensities")
+        if key is not None:
+            background.setflags(write=False)
+            cache[key] = background
     except (KeyError, OSError, TypeError, ValueError) as exc:
         Logger.log_warning(f"Cannot use HD moment0ff for vessel-map backgrounds: {exc}")
         return None

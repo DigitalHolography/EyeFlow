@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from hashlib import blake2b
 
-import h5py
 from input_output.readers.nodes import is_dataset
 import numpy as np
 
@@ -31,13 +30,8 @@ def continuous_gradient_key(moment0ff, masks, topologies, settings, filter_setti
             name,
             native.ring_settings,
             native.optic_disc_center_xy,
-            _fingerprint(
-                masks[name], native.labels, native.branch_ids, native.centerline,
-                native.annulus_masks, native.segment_masks,
-                native.segment_centers_xy, native.window_bounds_xyxy,
-                native.optic_disc_mask, native.delta_radius,
-                plan.rotation_degrees, plan.interpolated_masks, plan.rotated_masks,
-            ),
+            _mask_fingerprint(masks[name]),
+            plan.spatial_fingerprint(),
         ))
     return (
         "spatial_gradient_moment0.continuous",
@@ -62,13 +56,6 @@ def freeze_continuous_gradients(segments, *, storage=None):
     return segments
 
 
-def _fingerprint(*arrays):
-    digest = blake2b(digest_size=32)
-    for array in arrays:
-        if array is None:
-            digest.update(b"None")
-            continue
-        values = np.ascontiguousarray(array)
-        digest.update(repr((values.shape, values.dtype.str)).encode("ascii"))
-        digest.update(values.view(np.uint8))
-    return digest.digest()
+def _mask_fingerprint(mask):
+    values = np.ascontiguousarray(mask)
+    return values.shape, values.dtype.str, blake2b(values.view(np.uint8), digest_size=32).digest()

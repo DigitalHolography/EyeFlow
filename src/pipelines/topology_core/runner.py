@@ -113,6 +113,9 @@ def _sampling(ctx):
         name: resolve_segment_rotations(topology, topology_reference)
         for name, topology in prepared.items()
     }
+    if ctx.pipeline_scheduled("spatial_gradient_moment0"):
+        for topology in prepared.values():
+            topology.freeze_spatial_fingerprint()
     accepted = ctx.dag.handoff("topology", prepared)
     ctx.state.set(TOPOLOGY_CORE_STATE, accepted)
 

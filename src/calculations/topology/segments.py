@@ -67,6 +67,21 @@ class SegmentTopology:
         return np.all(np.isfinite(self.segment_centers_xy), axis=-1)
 
 
+@dataclass(frozen=True)
+class SegmentAnnuli:
+    optic_disc_mask: np.ndarray
+    masks: np.ndarray
+
+    @classmethod
+    def prepare(cls, settings: AnnulusGeometry, optic_disc_mask: np.ndarray) -> SegmentAnnuli:
+        optic_disc_mask = optic_disc_mask.copy()
+        masks = settings.section_masks()
+        masks &= ~optic_disc_mask[None, ...]
+        masks.setflags(write=False)
+        optic_disc_mask.setflags(write=False)
+        return cls(optic_disc_mask, masks)
+
+
 def build_segment_topology(
     vessel_mask,
     optic_disc: OpticDisc,
@@ -74,6 +89,7 @@ def build_segment_topology(
     *,
     window_size_percentile_kept: float = 0.95,
     window_side_pixels: int | None = None,
+    annuli: SegmentAnnuli | None = None,
 ) -> SegmentTopology:
     """Find branch segments around an optic disc.
 
@@ -97,6 +113,7 @@ def build_segment_topology(
         settings,
         window_size_percentile_kept=window_size_percentile_kept,
         window_side_pixels=window_side_pixels,
+        annuli=annuli,
     )
 
 
@@ -130,13 +147,10 @@ def resize_segment_topology_windows(
             target_y, target_x = window_target_slices(segment_bounds, center, side)
             x_start, x_stop, y_start, y_stop = segment_bounds
             branch_id = int(topology.branch_ids[branch_index])
-            full_mask = topology.annulus_masks[ring_index] & (
-                topology.labels == branch_id
+            crop = (slice(y_start, y_stop), slice(x_start, x_stop))
+            masks[ring_index, branch_index, target_y, target_x] = (
+                topology.annulus_masks[ring_index][crop] & (topology.labels[crop] == branch_id)
             )
-            masks[ring_index, branch_index, target_y, target_x] = full_mask[
-                y_start:y_stop,
-                x_start:x_stop,
-            ]
 
     return SegmentTopology(
         optic_disc_center_xy=topology.optic_disc_center_xy,
@@ -158,35 +172,33 @@ def _build_segment_topology(
     *,
     window_size_percentile_kept: float,
     window_side_pixels: int | None,
+    annuli: SegmentAnnuli | None,
 ) -> SegmentTopology:
+    settings.set_image(vessel_mask.shape, optic_disc.center)
+    if annuli is None:
+        fallback_radius = float(settings.inner_radius_frac) * settings.radius_scale_pixels()
+        disc_mask = optic_disc.centered_circle_mask_for(
+            vessel_mask.shape, fallback_radius_pixels=fallback_radius,
+        )
+        annuli = SegmentAnnuli.prepare(settings, disc_mask)
     branches = label_vessel_branches(
         vessel_mask,
         optic_disc,
         settings,
-    )
-    fallback_radius = float(settings.inner_radius_frac) * settings.radius_scale_pixels()
-    optic_disc_mask = optic_disc.centered_circle_mask_for(
-        vessel_mask.shape,
-        fallback_radius_pixels=fallback_radius,
+        optic_disc_mask=annuli.optic_disc_mask,
     )
     optic_disc_center_xy = optic_disc.center
     centerline = branches.centerline
-    annuli = settings.section_masks()
-    annuli &= ~optic_disc_mask[None, ...]
+    branch_pixels = [np.nonzero(branches.labels == int(branch_id)) for branch_id in branches.branch_ids]
     side = (
-        _segment_window_side(
-            branches.labels,
-            branches.branch_ids,
-            annuli,
-            window_size_percentile_kept,
-        )
+        _segment_window_side(branch_pixels, annuli.masks, window_size_percentile_kept)
         if window_side_pixels is None
         else int(window_side_pixels)
     )
     if side < 0 or (side > 0 and side % 2 == 0):
         raise ValueError("window_side_pixels must be zero or a positive odd integer.")
 
-    ring_count = int(annuli.shape[0])
+    ring_count = int(annuli.masks.shape[0])
     branch_count = int(branches.branch_ids.size)
     delta_radius = annulus_widths_pixels(
         vessel_mask.shape,
@@ -196,29 +208,38 @@ def _build_segment_topology(
     centers = np.full((ring_count, branch_count, 2), np.nan, dtype=np.float32)
     bounds = np.full((ring_count, branch_count, 4), -1, dtype=np.int32)
     masks = np.zeros((ring_count, branch_count, side, side), dtype=bool)
-    for ring_index, annulus in enumerate(annuli):
-        for branch_index, branch_id in enumerate(branches.branch_ids):
-            mask = annulus & (branches.labels == int(branch_id))
-            segment_centerline = centerline & mask
-            center = _segment_center_xy(mask, segment_centerline)
-            if center is None:
+    for branch_index, (branch_y, branch_x) in enumerate(branch_pixels):
+        branch_centerline = centerline[branch_y, branch_x]
+        for ring_index, annulus in enumerate(annuli.masks):
+            active = annulus[branch_y, branch_x]
+            if not active.any():
                 continue
+            point_y, point_x = branch_y[active], branch_x[active]
+            on_centerline = branch_centerline[active]
+            if on_centerline.any():
+                center_y, center_x = point_y[on_centerline], point_x[on_centerline]
+            else:
+                center_y, center_x = point_y, point_x
+            center = (
+                int(np.floor(np.median(center_x) + 0.5)),
+                int(np.floor(np.median(center_y) + 0.5)),
+            )
             segment_bounds = centered_window_bounds(vessel_mask.shape, center, side)
             centers[ring_index, branch_index] = center
             bounds[ring_index, branch_index] = segment_bounds
-            target_y, target_x = window_target_slices(segment_bounds, center, side)
             x_start, x_stop, y_start, y_stop = segment_bounds
-            masks[ring_index, branch_index, target_y, target_x] = mask[
-                y_start:y_stop,
-                x_start:x_stop,
-            ]
+            inside = ((point_x >= x_start) & (point_x < x_stop)
+                      & (point_y >= y_start) & (point_y < y_stop))
+            local_y = point_y[inside] - center[1] + side // 2
+            local_x = point_x[inside] - center[0] + side // 2
+            masks[ring_index, branch_index, local_y, local_x] = True
 
     return SegmentTopology(
         optic_disc_center_xy=tuple(float(value) for value in optic_disc_center_xy),
-        optic_disc_mask=optic_disc_mask.copy(),
+        optic_disc_mask=annuli.optic_disc_mask,
         ring_settings=settings,
         branches=branches,
-        annulus_masks=annuli,
+        annulus_masks=annuli.masks,
         segment_masks=masks,
         segment_centers_xy=centers,
         window_bounds_xyxy=bounds,
@@ -226,22 +247,8 @@ def _build_segment_topology(
     )
 
 
-def _segment_center_xy(
-    segment_mask: np.ndarray,
-    segment_centerline: np.ndarray,
-) -> tuple[int, int] | None:
-    source = segment_centerline if np.any(segment_centerline) else segment_mask
-    if not np.any(source):
-        return None
-    point_y, point_x = np.nonzero(source)
-    center_x = int(np.floor(np.median(point_x) + 0.5))
-    center_y = int(np.floor(np.median(point_y) + 0.5))
-    return center_x, center_y
-
-
 def _segment_window_side(
-    labels: np.ndarray,
-    branch_ids: np.ndarray,
+    branch_pixels: list[tuple[np.ndarray, np.ndarray]],
     annuli: np.ndarray,
     percentile_kept: float,
 ) -> int:
@@ -251,13 +258,13 @@ def _segment_window_side(
 
     widths: list[int] = []
     heights: list[int] = []
-    for annulus in annuli:
-        for branch_id in branch_ids:
-            segment_y, segment_x = np.nonzero(annulus & (labels == int(branch_id)))
-            if segment_x.size == 0:
+    for branch_y, branch_x in branch_pixels:
+        for annulus in annuli:
+            active = annulus[branch_y, branch_x]
+            if not active.any():
                 continue
-            widths.append(int(segment_x.max() - segment_x.min() + 1))
-            heights.append(int(segment_y.max() - segment_y.min() + 1))
+            widths.append(int(np.ptp(branch_x[active]) + 1))
+            heights.append(int(np.ptp(branch_y[active]) + 1))
     if not widths:
         return 0
 

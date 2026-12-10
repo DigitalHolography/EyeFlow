@@ -34,6 +34,8 @@ class TopologyWorkflowTests(unittest.TestCase):
             plans = prepare_sampling_plans(
                 {"artery": artery, "vein": vein}, disc, settings, source_id="scan",
             )
+            self.assertIs(plans["artery"].native.annulus_masks, plans["vein"].native.annulus_masks)
+            self.assertFalse(plans["artery"].native.annulus_masks.flags.writeable)
             for plan in plans.values():
                 self.assertIs(plan.native.ring_settings, settings)
                 self.assertTrue(np.isfinite(plan.rotation_degrees).any())

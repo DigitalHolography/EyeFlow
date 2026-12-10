@@ -29,23 +29,28 @@ def determine_segment_rotations(topology: SegmentTopology) -> np.ndarray:
     else:
         settings.set_image(topology.spatial_shape, center)
         radius_sq = settings.radius_squared()
+    point_y, point_x = np.nonzero(topology.centerline)
+    point_labels = topology.labels[point_y, point_x]
+    branch_points = {}
+    for branch_index in np.unique(indexes[:, 1]):
+        on_branch = point_labels == topology.branch_ids[branch_index]
+        branch_points[branch_index] = point_y[on_branch], point_x[on_branch]
+
     for annulus_index, branch_index in indexes:
-        segment = topology.annulus_masks[annulus_index] & (
-            topology.labels == int(topology.branch_ids[branch_index])
-        )
-        segment_centerline = topology.centerline & segment
-        tilt = _segment_tilt(segment_centerline, center, radius_sq)
+        branch_y, branch_x = branch_points[branch_index]
+        in_annulus = topology.annulus_masks[annulus_index, branch_y, branch_x]
+        tilt = _segment_tilt(branch_y[in_annulus], branch_x[in_annulus], center, radius_sq)
         if np.isfinite(tilt):
             rotations[annulus_index, branch_index] = np.float32(tilt + 90.0)
     return rotations
 
 
 def _segment_tilt(
-    segment_centerline: np.ndarray,
+    point_y: np.ndarray,
+    point_x: np.ndarray,
     optic_disc_center_xy: tuple[float, float],
     radius_sq: np.ndarray,
 ) -> float:
-    point_y, point_x = np.nonzero(segment_centerline)
     if point_x.size < 2:
         return float("nan")
 

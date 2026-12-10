@@ -48,6 +48,22 @@ class DopplerViewSource(TypedSource):
     def __init__(self, reader, config=None, *, cache_small_arrays: bool = False) -> None:
         super().__init__(reader, config)
         self.array = partial(reader.array, cache=cache_small_arrays)
+        self._aligned = {} if cache_small_arrays else None
+
+    def aligned_segmentation(self, image_shape, pixel_pitch_mm):
+        """Resolve one immutable segmentation for each HD frame and pixel pitch."""
+        from input_output.readers.canonical import _read_aligned_segmentation
+
+        if self._aligned is None:
+            return _read_aligned_segmentation(self, image_shape, pixel_pitch_mm)
+        key = (image_shape, pixel_pitch_mm)
+        if key not in self._aligned:
+            segmentation, metadata = _read_aligned_segmentation(self, image_shape, pixel_pitch_mm)
+            for mask in vars(segmentation.vessels).values():
+                if mask is not None:
+                    mask.setflags(write=False)
+            self._aligned[key] = segmentation, metadata
+        return self._aligned[key]
 
     def retinal_mask(self, path: str, *, required: bool = False) -> np.ndarray | None:
         """Read one native retinal mask without choosing pipeline mask policy."""
