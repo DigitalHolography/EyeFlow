@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .branch_identity import BranchIdentityResult, label_vessel_branches
-from .geometry import AnnulusGeometry, image_half_diagonal
+from .geometry import AnnulusGeometry
 from .mask_area import annulus_widths_pixels
 from .optic_disc import OpticDisc
 from .windows import centered_window_bounds, window_target_slices
@@ -164,17 +164,14 @@ def _build_segment_topology(
         optic_disc,
         settings,
     )
-    fallback_radius = (
-        float(settings.inner_radius_frac)
-        * max(image_half_diagonal(*vessel_mask.shape), 1.0)
-    )
+    fallback_radius = float(settings.inner_radius_frac) * settings.radius_scale_pixels()
     optic_disc_mask = optic_disc.centered_circle_mask_for(
         vessel_mask.shape,
         fallback_radius_pixels=fallback_radius,
     )
     optic_disc_center_xy = optic_disc.center
     centerline = branches.centerline
-    annuli = settings.section_masks(vessel_mask.shape, optic_disc_center_xy)
+    annuli = settings.section_masks()
     annuli &= ~optic_disc_mask[None, ...]
     side = (
         _segment_window_side(

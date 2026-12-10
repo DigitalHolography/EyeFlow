@@ -15,7 +15,7 @@ from calculations.topology.capillary import (
 from calculations.topology.morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX
 from calculations.topology.optic_disc import DEFAULT_OPTIC_DISC_DIAMETER_MM
 from calculations.vessel_segments.sampling import SegmentSamplingPlan
-from calculations.topology.geometry import AnnulusGeometry, image_half_diagonal
+from calculations.topology.geometry import AnnulusGeometry
 from input_output.schema import EyeFlowOutputPaths, PixelPitch
 from input_output.schema.doppler_view import (
     DV_CHOROID_VESSEL_MASK_PATH,
@@ -429,9 +429,7 @@ def _topology_geometry(
         if candidate is None:
             continue
         settings = candidate
-        fallback_radius = float(settings.inner_radius_frac) * max(
-            image_half_diagonal(*image_shape), 1.0
-        )
+        fallback_radius = float(settings.inner_radius_frac) * settings.radius_scale_pixels(image_shape)
         break
     if settings is None:
         settings = optic_disc.annulus_geometry(image_shape)

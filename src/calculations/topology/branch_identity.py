@@ -10,7 +10,7 @@ from skimage.measure import label as label_components
 from skimage.morphology import disk, skeletonize
 from skimage.segmentation import find_boundaries, watershed
 
-from .geometry import AnnulusGeometry, image_half_diagonal
+from .geometry import AnnulusGeometry
 from .optic_disc import OpticDisc
 
 LOW_RES_SMALL_BRANCH_PIXELS = 10
@@ -82,17 +82,14 @@ def label_vessel_branches(
     vessel = np.asarray(vessel_mask, dtype=bool)
     if vessel.ndim != 2:
         raise ValueError("vessel_mask must be a 2-D array.")
-    fallback_radius = (
-        float(settings.inner_radius_frac)
-        * max(image_half_diagonal(*vessel.shape), 1.0)
-    )
+    settings.set_image(vessel.shape, optic_disc.center)
+    fallback_radius = float(settings.inner_radius_frac) * settings.radius_scale_pixels()
     disc = optic_disc.centered_circle_mask_for(
         vessel.shape,
         fallback_radius_pixels=fallback_radius,
     )
     stages = _branch_identity_stages(
         vessel,
-        optic_disc.center,
         settings,
         optic_disc_mask=disc,
         small_branch_pixels=small_branch_pixels,
@@ -109,7 +106,6 @@ def label_vessel_branches(
 
 def _branch_identity_stages(
     vessel: np.ndarray,
-    optic_disc_center,
     settings: AnnulusGeometry,
     *,
     optic_disc_mask,
@@ -121,12 +117,7 @@ def _branch_identity_stages(
         raise ValueError(
             f"optic_disc_mask must have shape {vessel.shape}, got {disc.shape}."
         )
-    section = settings.annulus_mask(
-        vessel.shape,
-        optic_disc_center,
-        0.0,
-        settings.outer_radius_frac,
-    )
+    section = settings.annulus_mask(0.0, settings.outer_radius_frac)
     section &= ~disc
     skeleton = skeletonize(vessel)
 
@@ -162,12 +153,7 @@ def _branch_identity_stages(
 
     annulus_refined = label_components((watershed_labels > 0) & section, connectivity=2)
     annulus_refined = annulus_refined.astype(np.int32, copy=False)
-    cleaned_labels = _per_circle_cleaned_labels(
-        annulus_refined,
-        optic_disc_center,
-        settings,
-        section=section,
-    )
+    cleaned_labels = _per_circle_cleaned_labels(annulus_refined, section)
     return BranchIdentityStages(
         vessel,
         section,
@@ -233,19 +219,9 @@ def _impose_marker_minima(
 
 def _per_circle_cleaned_labels(
     labels: np.ndarray,
-    optic_disc_center,
-    settings: AnnulusGeometry,
-    *,
-    section: np.ndarray | None = None,
+    section: np.ndarray,
 ) -> np.ndarray:
     min_area = max(1, labels.shape[0] // 10)
-    if section is None:
-        section = settings.annulus_mask(
-            labels.shape,
-            optic_disc_center,
-            settings.inner_radius_frac,
-            settings.outer_radius_frac,
-        )
     cleaned = _remove_small((labels > 0) & section, min_area)
     return label_components(cleaned, connectivity=2).astype(np.int32, copy=False)
 

@@ -24,10 +24,11 @@ def determine_segment_rotations(topology: SegmentTopology) -> np.ndarray:
 
     center = topology.optic_disc_center_xy
     settings = topology.ring_settings
-    radius_sq = (
-        settings.radius_squared(topology.spatial_shape, center)
-        if settings is not None else _normalized_radius_squared(topology.spatial_shape, center)
-    )
+    if settings is None:
+        radius_sq = _normalized_radius_squared(topology.spatial_shape, center)
+    else:
+        settings.set_image(topology.spatial_shape, center)
+        radius_sq = settings.radius_squared()
     for annulus_index, branch_index in indexes:
         segment = topology.annulus_masks[annulus_index] & (
             topology.labels == int(topology.branch_ids[branch_index])

@@ -27,24 +27,37 @@ class TopologyWorkflowTests(unittest.TestCase):
         settings = AnnulusGeometry(0.1, 0.9, 0.25, 4, ring_stride_frac=0.125)
         original_hash = hash(settings)
 
-        with patch.object(
-            geometry, "_normalized_radius_squared", wraps=geometry._normalized_radius_squared,
-        ) as grid:
+        with (
+            patch.object(geometry, "_normalized_radius_squared", wraps=geometry._normalized_radius_squared) as grid,
+            patch.object(geometry, "image_half_diagonal", wraps=geometry.image_half_diagonal) as half_diagonal,
+        ):
             plans = prepare_sampling_plans(
                 {"artery": artery, "vein": vein}, disc, settings, source_id="scan",
             )
             for plan in plans.values():
                 self.assertIs(plan.native.ring_settings, settings)
                 self.assertTrue(np.isfinite(plan.rotation_degrees).any())
-            first = settings.radius_squared(artery.shape, disc.center)
+            first = settings.radius_squared()
             self.assertFalse(first.flags.writeable)
-            grid.assert_called_once_with(artery.shape, disc.center)
+            scale = settings.radius_scale_pixels()
+            grid.assert_called_once_with(artery.shape, disc.center, scale)
+            half_diagonal.assert_called_once_with(*artery.shape)
+            settings.set_image(artery.shape, disc.center)
+            self.assertIs(settings.radius_squared(), first)
 
-            moved = settings.radius_squared(artery.shape, (15.0, 20.0))
+            settings.set_image(artery.shape, (15.0, 20.0))
+            self.assertEqual(grid.call_count, 1)
+            self.assertEqual(settings.radius_scale_pixels(), scale)
+            moved = settings.radius_squared()
             self.assertEqual(moved[20, 15], 0.0)
             self.assertGreater(first[20, 15], 0.0)
-            resized = settings.radius_squared((41, 44), (15.0, 20.0))
+            half_diagonal.assert_called_once_with(*artery.shape)
+
+            settings.set_image((41, 44), (15.0, 20.0))
+            resized = settings.radius_squared()
             self.assertEqual(resized.shape, (41, 44))
+            self.assertGreater(settings.radius_scale_pixels(), scale)
+            self.assertEqual(half_diagonal.call_count, 2)
             self.assertEqual(grid.call_count, 3)
             self.assertEqual(hash(settings), original_hash)
 

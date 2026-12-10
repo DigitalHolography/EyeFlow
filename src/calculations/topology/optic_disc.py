@@ -9,6 +9,7 @@ import numpy as np
 
 from .geometry import (
     AnnulusGeometry,
+    _AnnulusImage,
     annulus_count,
     _validated_center_xy,
     _validated_image_shape,
@@ -266,6 +267,7 @@ class OpticDisc:
         self._required_dimensions("derive annulus geometry")
         ny, nx = _validated_image_shape(image_shape)
         radius_scale = max(image_half_diagonal(ny, nx), 1.0)
+        image = _AnnulusImage((ny, nx), self.center, radius_scale)
         if count_based:
             stride = radius_scale / number_of_radii_in_half_diagonal
             size = 2.0 * stride
@@ -291,6 +293,7 @@ class OpticDisc:
                 segment_length_frac=size / radius_scale,
                 ring_stride_frac=stride / radius_scale,
                 clip_outer_radius=False,
+                _image=image,
             )
         size = float(annulus_size) if annulus_size is not None else max(nx, ny) / float(
             number_of_radii_in_fov if legacy else 25
@@ -307,6 +310,7 @@ class OpticDisc:
             ring_count=count,
             segment_length_frac=radial_width,
             ring_stride_frac=stride / radius_scale,
+            _image=image,
         )
 
     def _required_dimensions(self, purpose: str) -> tuple[float, float]:

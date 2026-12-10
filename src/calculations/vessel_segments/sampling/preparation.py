@@ -8,7 +8,7 @@ from dataclasses import replace
 import numpy as np
 from scipy import ndimage as ndi
 
-from calculations.topology.geometry import AnnulusGeometry, image_half_diagonal
+from calculations.topology.geometry import AnnulusGeometry
 from calculations.topology.optic_disc import OpticDisc
 from calculations.topology.orientation import determine_segment_rotations
 from calculations.topology.segments import (
@@ -79,6 +79,7 @@ def prepare_sampling_plans(
     image_shape = next(iter(masks.values())).shape
     if any(mask.shape != image_shape for mask in masks.values()):
         raise ValueError("All vessel masks must have the same spatial shape.")
+    settings.set_image(image_shape, optic_disc.center)
     disc = _topology_optic_disc_mask(optic_disc, image_shape, settings)
 
     if window_side_pixels is not None:
@@ -334,7 +335,7 @@ def _topology_optic_disc_mask(
 ) -> np.ndarray:
     fallback_radius = (
         float(settings.inner_radius_frac)
-        * max(image_half_diagonal(*image_shape), 1.0)
+        * settings.radius_scale_pixels(image_shape)
     )
     return optic_disc.centered_circle_mask_for(
         image_shape,

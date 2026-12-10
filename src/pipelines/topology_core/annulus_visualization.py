@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage as ndi
 
-from calculations.topology.geometry import AnnulusGeometry, image_half_diagonal
+from calculations.topology.geometry import AnnulusGeometry
 
 _FOUR_CONNECTED = ndi.generate_binary_structure(2, 1)
 
@@ -47,7 +47,7 @@ def annulus_outline_image(
     shade. At 50% overlap, shared full-width boundaries have the same shade.
     This is a display overlay; vessel masks and annulus membership are unchanged.
     """
-    scale = max(image_half_diagonal(*image_shape), 1.0)
+    scale = settings.radius_scale_pixels(image_shape)
     if r0_radius_pixels is None:
         r0_radius_pixels = settings.inner_radius_frac * scale
     levels = annulus_gray_levels(settings)
