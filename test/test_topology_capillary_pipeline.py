@@ -371,14 +371,19 @@ def test_shared_topology_exports_vessel_neighborhoods_without_velocity(source_pa
     outer ^= artery
     inner = artery.copy()
     inner[2:4, 14:17] = False
+    vein_outer = np.zeros_like(vein)
+    vein_outer[10:21, 40:48] = True
+    vein_outer[11:20, 39:49] = True
+    vein_outer[12:19, 38:50] = True
+    vein_outer ^= vein
     vein_inner = vein.copy()
     vein_inner[14:17, 42:46] = False
 
     metrics = _run_topology(_ctx(hd, dv))
     layout = HoloRunLayout.from_holo(Path(hd.filename).with_suffix(".holo"))
-    for dataset_name, png_name, expected in (
-        ("OuterNeighborhood", "outer_neighborhood", outer),
-        ("InnerNeighborhood", "inner_neighborhood", inner),
+    for dataset_name, expected in (
+        ("OuterNeighborhood", outer),
+        ("InnerNeighborhood", inner),
     ):
         pixels, attrs = metrics[f"Segmentation/Artery/Mask/{dataset_name}"]
         np.testing.assert_array_equal(pixels, expected[::-1].T)
@@ -387,14 +392,23 @@ def test_shared_topology_exports_vessel_neighborhoods_without_velocity(source_pa
         assert list(attrs["dimDesc"]) == ["x", "y"]
         assert attrs["image_origin"] == "lower_left"
         assert attrs["radius_pixels"] == 2
-        png = layout.ef_dir / "png" / "masks" / f"{layout.stem}_{png_name}.png"
-        with Image.open(png) as image:
-            np.testing.assert_array_equal(np.asarray(image), expected.astype(np.uint8) * 255)
     pixels, attrs = metrics["Segmentation/Vein/Mask/InnerNeighborhood"]
     np.testing.assert_array_equal(pixels, vein_inner[::-1].T)
     assert pixels.dtype == np.uint8
     assert list(attrs["dimDesc"]) == ["x", "y"]
     assert attrs["source"] == "/Segmentation/Vein/Mask/value"
+
+    masks_dir = layout.ef_dir / "png" / "masks"
+    expected_pngs = {
+        f"{layout.stem}_outer_neighborhood_artery.png": outer,
+        f"{layout.stem}_inner_neighborhood_artery.png": inner,
+        f"{layout.stem}_outer_neighborhood_vein.png": vein_outer,
+        f"{layout.stem}_inner_neighborhood_vein.png": vein_inner,
+    }
+    assert {png.name for png in masks_dir.glob("*.png")} == expected_pngs.keys()
+    for filename, expected in expected_pngs.items():
+        with Image.open(masks_dir / filename) as image:
+            np.testing.assert_array_equal(np.asarray(image), expected.astype(np.uint8) * 255)
 
 
 @pytest.mark.parametrize("empty", [False, True])

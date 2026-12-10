@@ -71,12 +71,15 @@ def _vessel_neighborhoods(ctx):
     masks = VesselNeighborhoods(
         artery_outer=dilate_background_mask(artery, radius) ^ artery,
         artery_inner=erode_background_mask(artery, radius) ^ artery,
+        vein_outer=dilate_background_mask(vein, radius) ^ vein,
         vein_inner=erode_background_mask(vein, radius) ^ vein,
     )
     ctx.dag.handoff("vessel_neighborhoods", masks)
     if ctx.output.available:
-        ctx.output.write_png(masks.artery_outer, "masks/outer_neighborhood.png")
-        ctx.output.write_png(masks.artery_inner, "masks/inner_neighborhood.png")
+        ctx.output.write_png(masks.artery_outer, "masks/outer_neighborhood_artery.png")
+        ctx.output.write_png(masks.artery_inner, "masks/inner_neighborhood_artery.png")
+        ctx.output.write_png(masks.vein_outer, "masks/outer_neighborhood_vein.png")
+        ctx.output.write_png(masks.vein_inner, "masks/inner_neighborhood_vein.png")
 
 
 def _sampling(ctx):

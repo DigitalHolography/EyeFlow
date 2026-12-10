@@ -238,6 +238,7 @@ def pack_gap_mask(mask: np.ndarray, path: str, attrs: dict[str, object]):
 class VesselNeighborhoods:
     artery_outer: np.ndarray
     artery_inner: np.ndarray
+    vein_outer: np.ndarray
     vein_inner: np.ndarray
 
 

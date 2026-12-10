@@ -409,12 +409,16 @@ def test_band_ratio_publishes_signed_rms_velocity_products(tmp_path, inline_outp
 
 
 @pytest.mark.parametrize("selection", ["both", "doppler_moments"])
-def test_artery_overlay_pngs_match_the_workflow_h5_masks(
+def test_vessel_overlay_pngs_match_the_workflow_neighborhood_masks(
     tmp_path, inline_output_service, monkeypatch, selection,
 ):
     shape = (32, 48)
     artery = np.zeros(shape, dtype=bool)
     artery[8:17, 26:39] = True
+    vein = np.zeros_like(artery)
+    vein[18:26, 10:21] = True
+    disc = np.zeros_like(artery)
+    disc[13:18, 22:27] = True
     frames = np.ones((16, *shape), dtype=np.float32)
     flat_field = np.zeros_like(frames)
     flat_field[:, 6:-6, 6:-6] = 1
@@ -430,7 +434,8 @@ def test_artery_overlay_pngs_match_the_workflow_h5_masks(
         hd[HD_BAND_HF_PATH] = 2 * frames
     with h5py.File(dv_path, "w") as dv:
         dv[DV_ARTERY_MASK_PATH] = artery
-        dv[DV_VEIN_MASK_PATH] = np.zeros_like(artery)
+        dv[DV_VEIN_MASK_PATH] = vein
+        dv["segmentation/OpticDisc/mask"] = disc
 
     monkeypatch.setattr(export, "EXPORTERS", (
         frequency_maps._export_frequency_maps, flow_maps._export_flow_maps,
@@ -438,7 +443,7 @@ def test_artery_overlay_pngs_match_the_workflow_h5_masks(
     monkeypatch.setattr(export, "export_cross_section_profile_artifacts", lambda *_: [])
     layout = HoloRunLayout.from_holo(tmp_path / "scan.holo")
     catalog, _ = load_pipeline_catalog()
-    output = run_pipelines_to_output(
+    run_pipelines_to_output(
         output_manager=OutputManager(layout),
         pipelines=[item for item in catalog if item.name in {"velocity", "topology_core", "velocity_analysis"}],
         target_names=("velocity_analysis",), pipeline_options={"velocity_analysis": ()},
@@ -446,21 +451,26 @@ def test_artery_overlay_pngs_match_the_workflow_h5_masks(
         settings=UserSettings(values={"velocity_estimation_method": selection}),
     )
 
-    with h5py.File(output) as h5:
-        png_root = layout.ef_dir / "png"
-        overlay_dir = png_root / "bandratio"
-        overlays = [("moments", "outer", "OuterNeighborhood")]
-        if selection == "both":
-            overlays.append(("bandratio", "inner", "InnerNeighborhood"))
-        assert set(png_root.rglob("scan_artery_seg_map_bkg*neighborhood*.png")) == {
-            overlay_dir / f"scan_artery_seg_map_bkg_{side}_neighborhood_{workflow}.png"
-            for workflow, side, _ in overlays
-        }
-        for workflow, side, dataset in overlays:
-            png_dir = png_root / workflow
-            with Image.open(png_dir / f"scan_artery_seg_map_bkg_{workflow}.png") as image:
+    png_root = layout.ef_dir / "png"
+    overlay_dir = png_root / "bandratio"
+    overlays = [("moments", "outer")]
+    if selection == "both":
+        overlays.append(("bandratio", "inner"))
+    assert set(png_root.rglob("scan_*seg_map_bkg*neighborhood*.png")) == {
+        overlay_dir / f"scan_seg_map_bkg_{side}_neighborhood_{workflow}_{vessel}.png"
+        for workflow, side in overlays for vessel in ("artery", "vein")
+    }
+    for workflow, side in overlays:
+        png_dir = png_root / workflow
+        eps_dir = layout.ef_dir / "eps" / workflow
+        with Image.open(png_dir / f"scan_f_map_colorbar_{workflow}.png") as colorbar:
+            assert colorbar.width > colorbar.height
+        assert (eps_dir / f"scan_f_map_colorbar_{workflow}.eps").read_bytes().startswith(b"%!PS-Adobe")
+        for vessel in ("artery", "vein"):
+            with Image.open(png_dir / f"scan_{vessel}_seg_map_bkg_{workflow}.png") as image:
                 original = np.asarray(image.convert("RGB"))
-            with Image.open(overlay_dir / f"scan_artery_seg_map_bkg_{side}_neighborhood_{workflow}.png") as image:
+            overlay_name = f"scan_seg_map_bkg_{side}_neighborhood_{workflow}_{vessel}.png"
+            with Image.open(overlay_dir / overlay_name) as image:
                 overlay = np.asarray(image.convert("RGB"))
             assert original.shape == overlay.shape
             for image in (original, overlay):
@@ -471,18 +481,14 @@ def test_artery_overlay_pngs_match_the_workflow_h5_masks(
             np.testing.assert_array_equal(overlay[~green], original[~green])
             centers_y = ((np.arange(shape[0]) + 0.5) * green.shape[0] / shape[0]).astype(int)
             centers_x = ((np.arange(shape[1]) + 0.5) * green.shape[1] / shape[1]).astype(int)
-            expected = h5[f"Segmentation/Artery/Mask/{dataset}"][:].T[::-1]
+            with Image.open(png_root / "masks" / f"scan_{side}_neighborhood_{vessel}.png") as image:
+                expected = np.asarray(image) > 0
             np.testing.assert_array_equal(green[np.ix_(centers_y, centers_x)], expected)
-            eps_dir = layout.ef_dir / "eps" / workflow
-            with Image.open(png_dir / f"scan_f_map_colorbar_{workflow}.png") as colorbar:
+            name = f"scan_histogramVelocity{vessel}_colorbar_{workflow}"
+            with Image.open(png_dir / f"{name}.png") as colorbar:
                 assert colorbar.width > colorbar.height
-            assert (eps_dir / f"scan_f_map_colorbar_{workflow}.eps").read_bytes().startswith(b"%!PS-Adobe")
-            for vessel in ("artery", "vein"):
-                name = f"scan_histogramVelocity{vessel}_colorbar_{workflow}"
-                with Image.open(png_dir / f"{name}.png") as colorbar:
-                    assert colorbar.width > colorbar.height
-                eps = eps_dir / f"{name}.eps"
-                assert eps.read_bytes().startswith(b"%!PS-Adobe")
+            eps = eps_dir / f"{name}.eps"
+            assert eps.read_bytes().startswith(b"%!PS-Adobe")
 
 
 def _cardiac_cycle():

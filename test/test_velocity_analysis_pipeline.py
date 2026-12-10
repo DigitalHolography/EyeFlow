@@ -135,7 +135,10 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
             ),
             dag=SimpleNamespace(require={
                 "analysis": analysis,
-                "vessel_neighborhoods": VesselNeighborhoods(np.zeros_like(vessel_mask), vessel_mask, vein_mask),
+                "vessel_neighborhoods": VesselNeighborhoods(
+                    artery_outer=np.zeros_like(vessel_mask), artery_inner=vessel_mask,
+                    vein_outer=np.zeros_like(vein_mask), vein_inner=vein_mask,
+                ),
             }.__getitem__),
             state=_State(),
         )
@@ -168,7 +171,10 @@ def test_standalone_and_combined_histograms_use_the_same_workflow_samples(tmp_pa
     ctx = PulseFigureContext(
         output=None, stem="scan", time=np.array([0, 1]), dt_seconds=1.0, moment0_average=average,
         artery_mask=artery, vein_mask=vein, section_mask=section, velocity=velocity,
-        per_beat_result=None, vessel_neighborhoods=VesselNeighborhoods(np.zeros_like(artery), artery_inner, vein),
+        per_beat_result=None, vessel_neighborhoods=VesselNeighborhoods(
+            artery_outer=np.zeros_like(artery), artery_inner=artery_inner,
+            vein_outer=np.zeros_like(vein), vein_inner=vein,
+        ),
     )
     images = {}
     colorbars = {}

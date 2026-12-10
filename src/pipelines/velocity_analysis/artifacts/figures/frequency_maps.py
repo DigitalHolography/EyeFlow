@@ -102,6 +102,9 @@ def _export_frequency_maps(
         )
     )
     background = f_avg if ctx.moment0ff_average is None else ctx.moment0ff_average
+    masks = ctx.vessel_neighborhoods
+    method = ctx.velocity_semantics.method
+    side = "inner" if method == "frequency_bands" else "outer"
     for vessel, mask, color in (
         ("artery", ctx.artery_mask, "red"),
         ("vein", ctx.vein_mask, "blue"),
@@ -109,26 +112,22 @@ def _export_frequency_maps(
         cmap = _matlab_vessel_colormap(vessel)
         artifact_paths = _mask_background_map(
             writer, background, mask, f"{vessel}_seg_map_bkg.png",
-            color=color, cmap=cmap, values=velocity_values, borderless=vessel == "artery",
+            color=color, cmap=cmap, values=velocity_values, borderless=True,
         )
         paths.extend(artifact_paths)
         writer.register_artifact(
             "vessel_map", vessel,
             next(path for path in artifact_paths if path.suffix.lower() == ".png"),
         )
-        if vessel == "artery" and ctx.vessel_neighborhoods is not None:
-            masks = ctx.vessel_neighborhoods
-            side, neighborhood = (
-                ("inner", masks.artery_inner) if ctx.velocity_semantics.method == "frequency_bands"
-                else ("outer", masks.artery_outer)
-            )
+        if masks is not None:
+            workflow = VELOCITY_WORKFLOW_FOLDERS[method]
             manager = writer.output.manager.for_artifact_namespace(
-                VELOCITY_WORKFLOW_FOLDERS["frequency_bands"],
+                VELOCITY_WORKFLOW_FOLDERS["frequency_bands"], suffix=f"{workflow}_{vessel}",
             )
             paths.extend(_mask_background_map(
                 FigureWriter(manager, writer.stem), background, mask,
-                f"artery_seg_map_bkg_{side}_neighborhood.png",
+                f"seg_map_bkg_{side}_neighborhood.png",
                 color=color, cmap=cmap, values=velocity_values, borderless=True,
-                neighborhood=neighborhood,
+                neighborhood=getattr(masks, f"{vessel}_{side}"),
             ))
     return paths
