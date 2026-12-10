@@ -19,7 +19,7 @@ from pipeline_engine.planning.base import PIPELINE_REGISTRY
 from pipelines import load_pipeline_catalog
 from pipelines.topology_core.outputs import VesselNeighborhoods
 from pipelines.velocity_analysis import runner as analysis_builder
-from pipelines.velocity_analysis.artifacts.figures import export, flow_maps, frequency_maps
+from pipelines.velocity_analysis.artifacts.figures import export, flow_maps, frequency_maps, signals
 from pipelines.velocity_analysis.artifacts.figures.common import PulseFigureContext
 
 
@@ -58,6 +58,56 @@ def _context(options, state_values=None, scheduled=None, targeted=None):
         option_enabled=lambda name, pipeline=None: name
         in options.get(pipeline or "velocity_analysis", ()),
     )
+
+
+@pytest.mark.parametrize(("method", "empty_vein"), [
+    ("frequency_bands", False), ("frequency_bands", True), ("doppler_moments", False),
+])
+def test_bandratio_vessel_frequency_graphs_use_a_log_y_axis(tmp_path, method, empty_vein):
+    frequency = np.array([0.121, 0.0, np.nan, 0.125])
+    background = np.array([0.122, 0.123, 0.124, 0.126])
+    time = np.arange(frequency.size)
+    velocity = SimpleNamespace(
+        provenance={"velocity_estimation_method": method},
+        artery=SimpleNamespace(frms=frequency, frms_background=background, delta_frms=frequency),
+        vein=SimpleNamespace(
+            frms=np.zeros_like(frequency) if empty_vein else frequency,
+            frms_background=np.full_like(background, np.nan) if empty_vein else background,
+            delta_frms=frequency,
+        ),
+        vessel_frms_background=background,
+        continuous=lambda vessel: frequency,
+    )
+    ctx = PulseFigureContext(
+        output=None, stem="scan", time=time, dt_seconds=1.0, moment0_average=None,
+        artery_mask=None, vein_mask=None, section_mask=None, velocity=velocity, per_beat_result=None,
+    )
+    expected_scale = "log" if method == "frequency_bands" else "linear"
+
+    def check_figure(fig, suffix):
+        ax, = fig.axes
+        if suffix in ("f_artery_graph.png", "f_vein_graph.png"):
+            assert ax.get_yscale() == expected_scale
+            assert ax.get_xscale() == "linear"
+            assert "kHz" in ax.get_ylabel()
+            if expected_scale == "log":
+                fig.canvas.draw()
+                values = ax.lines[0].get_ydata()
+                if empty_vein and suffix == "f_vein_graph.png":
+                    assert np.isnan(values).all()
+                else:
+                    np.testing.assert_allclose(values, [1.21e-4, np.nan, np.nan, 1.25e-4])
+                    lower, upper = ax.get_ylim()
+                    labels = ax.get_yticklabels(which="both")
+                    assert sum(lower <= label.get_position()[1] <= upper and bool(label.get_text())
+                               for label in labels) >= 2
+        else:
+            assert ax.get_yscale() == "linear"
+        export._plt().close(fig)
+        return tmp_path / suffix
+
+    writer = Mock(save_figure=check_figure)
+    assert len(signals._export_signal_plots(writer, ctx)) == 5
 
 
 @pytest.mark.parametrize("source_name", ["moment0ff", "M0FF", None])

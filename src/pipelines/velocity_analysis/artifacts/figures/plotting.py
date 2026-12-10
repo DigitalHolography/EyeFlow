@@ -68,9 +68,14 @@ def _line_plot(
     xlabel: str,
     ylabel: str,
     title: str | None = None,
+    log_y: bool = False,
 ) -> Path:
     fig, ax = _plt().subplots(figsize=(7.5, 3.0))
+    if log_y:
+        ax.set_yscale("log", base=10)
     for values, style, color, label in series:
+        if log_y:
+            values = np.where(np.isfinite(values) & (values > 0), values, np.nan)
         ax.plot(time[: values.size], values, style, color=color,
                 linewidth=DIAGNOSTIC_ARTICLE_STYLE.signal_line_width, label=label)
     if title:
