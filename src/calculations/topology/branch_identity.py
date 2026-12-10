@@ -10,7 +10,7 @@ from skimage.measure import label as label_components
 from skimage.morphology import disk, skeletonize
 from skimage.segmentation import find_boundaries, watershed
 
-from .geometry import AnnulusGeometry, annulus_mask, image_half_diagonal
+from .geometry import AnnulusGeometry, image_half_diagonal
 from .optic_disc import OpticDisc
 
 LOW_RES_SMALL_BRANCH_PIXELS = 10
@@ -121,7 +121,7 @@ def _branch_identity_stages(
         raise ValueError(
             f"optic_disc_mask must have shape {vessel.shape}, got {disc.shape}."
         )
-    section = annulus_mask(
+    section = settings.annulus_mask(
         vessel.shape,
         optic_disc_center,
         0.0,
@@ -240,7 +240,7 @@ def _per_circle_cleaned_labels(
 ) -> np.ndarray:
     min_area = max(1, labels.shape[0] // 10)
     if section is None:
-        section = annulus_mask(
+        section = settings.annulus_mask(
             labels.shape,
             optic_disc_center,
             settings.inner_radius_frac,

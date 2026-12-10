@@ -7,12 +7,47 @@ from unittest.mock import patch
 
 import numpy as np
 
+from calculations.topology import geometry
 from calculations.topology.geometry import AnnulusGeometry
 from calculations.topology.optic_disc import OpticDisc
-from calculations.vessel_segments.sampling import prepare_segment_chunks, prepare_sampling_plan
+from calculations.vessel_segments.sampling import (
+    prepare_sampling_plan,
+    prepare_sampling_plans,
+    prepare_segment_chunks,
+)
 
 
 class TopologyWorkflowTests(unittest.TestCase):
+    def test_vessel_plans_reuse_the_radius_grid_until_the_frame_geometry_changes(self) -> None:
+        artery = np.zeros((41, 43), dtype=bool)
+        artery[18:23, 5:38] = True
+        vein = np.zeros_like(artery)
+        vein[5:36, 19:24] = True
+        disc = OpticDisc(None, (21.0, 20.0), 5.0, 5.0)
+        settings = AnnulusGeometry(0.1, 0.9, 0.25, 4, ring_stride_frac=0.125)
+        original_hash = hash(settings)
+
+        with patch.object(
+            geometry, "_normalized_radius_squared", wraps=geometry._normalized_radius_squared,
+        ) as grid:
+            plans = prepare_sampling_plans(
+                {"artery": artery, "vein": vein}, disc, settings, source_id="scan",
+            )
+            for plan in plans.values():
+                self.assertIs(plan.native.ring_settings, settings)
+                self.assertTrue(np.isfinite(plan.rotation_degrees).any())
+            first = settings.radius_squared(artery.shape, disc.center)
+            self.assertFalse(first.flags.writeable)
+            grid.assert_called_once_with(artery.shape, disc.center)
+
+            moved = settings.radius_squared(artery.shape, (15.0, 20.0))
+            self.assertEqual(moved[20, 15], 0.0)
+            self.assertGreater(first[20, 15], 0.0)
+            resized = settings.radius_squared((41, 44), (15.0, 20.0))
+            self.assertEqual(resized.shape, (41, 44))
+            self.assertEqual(grid.call_count, 3)
+            self.assertEqual(hash(settings), original_hash)
+
     def test_both_transform_workflows_use_the_standard_topology(self) -> None:
         from calculations.vessel_segments.sampling.extraction import extract_segment
         from calculations.vessel_segments.sampling.transforms import (

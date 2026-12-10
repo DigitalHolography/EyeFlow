@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage as ndi
 
-from calculations.topology.geometry import AnnulusGeometry, image_half_diagonal, section_bounds
+from calculations.topology.geometry import AnnulusGeometry, image_half_diagonal
 
 _FOUR_CONNECTED = ndi.generate_binary_structure(2, 1)
 
@@ -54,7 +54,7 @@ def annulus_outline_image(
     image = np.zeros(image_shape, dtype=np.uint8)
     image[circle_outline(image_shape, center_xy, r0_radius_pixels)] = levels[0]
     for index in range(settings.ring_count):
-        for radius in section_bounds(settings, index):
+        for radius in settings.section_bounds(index):
             outline = circle_outline(image_shape, center_xy, radius * scale)
             image[outline & (image == 0)] = levels[index % levels.size]
     return image

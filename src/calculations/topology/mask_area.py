@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .geometry import AnnulusGeometry, image_half_diagonal, section_bounds
+from .geometry import AnnulusGeometry, image_half_diagonal
 
 
 def annulus_widths_pixels(
@@ -17,7 +17,7 @@ def annulus_widths_pixels(
     radius_scale = max(image_half_diagonal(*image_shape), 1.0)
     widths = np.zeros(ring_count, dtype=np.float32)
     for ring_index in range(ring_count):
-        inner, outer = section_bounds(settings, ring_index)
+        inner, outer = settings.section_bounds(ring_index)
         widths[ring_index] = np.float32(
             max(outer - inner, 0.0) * radius_scale
         )
