@@ -41,10 +41,8 @@ def gradient_input(tmp_path):
             vessels=SimpleNamespace(artery=vessel, vein=vessel.copy()),
             optic_disc=OpticDisc(None, (4.0, 8.0), 2.0, 2.0),
         ),
-        holodoppler=SimpleNamespace(
-            pixel_pitch=PixelPitch(20e-6, 20e-6),
-            timing=SimpleNamespace(dt_seconds=0.1),
-        ),
+        pixel_pitch=PixelPitch(20e-6, 20e-6),
+        timing=SimpleNamespace(dt_seconds=0.1),
     )
     path = tmp_path / "hd.h5"
     values = np.arange(9 * 9, dtype=np.float32).reshape(9, 9) ** 2

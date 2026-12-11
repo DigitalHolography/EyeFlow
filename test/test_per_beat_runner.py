@@ -57,9 +57,7 @@ class PerBeatRunnerTests(unittest.TestCase):
         )
         source_data = SimpleNamespace(
             source=SimpleNamespace(
-                holodoppler=SimpleNamespace(
-                    timing=SimpleNamespace(dt_seconds=0.1)
-                )
+                timing=SimpleNamespace(dt_seconds=0.1)
             ),
             provenance={"beat_index_base": 0},
         )

@@ -107,7 +107,7 @@ def _estimates(ctx):
 def _cardiac_timing(ctx):
     sources, _, reference_shape = ctx.dag.require("inputs")
     estimates, _ = ctx.dag.require("estimates")
-    dt_seconds = next(iter(sources.values())).holodoppler.timing.dt_seconds
+    dt_seconds = next(iter(sources.values())).timing.dt_seconds
     moments = estimates.get("doppler_moments")
     if moments is None:
         analysis, vessel = missing_vessel_cardiac_cycles(reference_shape[0], dt_seconds), "none"

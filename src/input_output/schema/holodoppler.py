@@ -11,7 +11,7 @@ from input_output.readers.nodes import is_dataset
 import numpy as np
 
 from .base import SourceFileLayout, TypedSource, scalar_from_value
-from retinal_source_data import HolodopplerMetadata, HolodopplerTiming, PixelPitch
+from retinal_source_data import HolodopplerTiming, PixelPitch
 
 HD_CONFIG_DIR_NAME = "json"
 HD_CONFIG_FILENAME = "parameters.json"
@@ -289,22 +289,6 @@ class HolodopplerSource(TypedSource):
         if self._cache_parameters:
             self._cached_parameters = parameters
         return parameters
-
-    def metadata(self) -> HolodopplerMetadata:
-        """Return all Holodoppler acquisition metadata used by EyeFlow."""
-
-        return self._cached_metadata if self._cache_parameters else self._resolve_metadata()
-
-    @cached_property
-    def _cached_metadata(self) -> HolodopplerMetadata:
-        return self._resolve_metadata()
-
-    def _resolve_metadata(self) -> HolodopplerMetadata:
-
-        return HolodopplerMetadata(
-            timing=self.timing(),
-            pixel_pitch=self.pixel_pitch(),
-        )
 
     INPUTS = {
         "metadata": lambda source: source._reader.get(HD_PARAMETERS_KEY),

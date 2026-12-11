@@ -42,7 +42,7 @@ def _pack_segmentation_outputs(
     optic_disc,
     artery_segments,
     vein_segments,
-    pixel_pitch,
+    pixel_pitch: PixelPitch,
     output_paths: EyeFlowOutputPaths | str | None,
 ) -> dict[str, object]:
     schema = _resolve_output_paths(output_paths)
@@ -56,12 +56,6 @@ def _pack_segmentation_outputs(
         artery_segments,
         vein_segments,
     )
-    if optic_disc.is_fallback:
-        mask_source = "frame_center_1.91_mm_diameter_fallback"
-    elif optic_disc.mask is not None:
-        mask_source = "dopplerview_segmentation"
-    else:
-        mask_source = "reconstructed_from_dopplerview_center_width_height"
     center_xy = np.asarray(optic_disc.center, dtype=np.float32)
     published_center_xy = np.asarray(
         [center_xy[0], np.float32(image_shape[0] - 1) - center_xy[1]],
@@ -69,13 +63,12 @@ def _pack_segmentation_outputs(
     )
     optic_disc_width = np.float32(np.nan if optic_disc.width is None else optic_disc.width)
     optic_disc_height = np.float32(np.nan if optic_disc.height is None else optic_disc.height)
-    pixel_pitch_m = np.float32(pixel_pitch.isotropic_m)
 
     segmentation = schema.segmentation
     metrics = {
         segmentation.optic_disc.mask: _segmentation_value(
             _serialize_spatial_image(source_disc_mask),
-            _mask_attrs(mask_source),
+            _mask_attrs(_optic_disc_mask_source(optic_disc)),
         ),
         segmentation.optic_disc.height: _segmentation_value(
             optic_disc_height,
@@ -96,18 +89,7 @@ def _pack_segmentation_outputs(
                 "y_axis_direction": "increasing_toward_north",
             },
         ),
-        segmentation.pixel_pitch_m: _segmentation_value(
-            pixel_pitch_m,
-            {
-                "unit": "m",
-                "definition": "native retinal pixel pitch",
-                "source": "Holodoppler HD_parameters.pixel_pitch",
-                "source_pixel_pitch_xy_m": np.asarray(
-                    pixel_pitch.xy_m,
-                    dtype=np.float64,
-                ),
-            },
-        ),
+        segmentation.pixel_pitch_m: _pack_pixel_pitch(pixel_pitch),
     }
     metrics.update(
         _pack_vessel_segmentation(
@@ -210,20 +192,29 @@ def pack_capillary_analysis_zones(
             "retinal_vessel_binarization": f"logits > {DV_RETINAL_VESSEL_LOGITS_THRESHOLD:g}",
             "choroid_vessel_source_path": f"/{DV_CHOROID_VESSEL_MASK_PATH}",
             "choroid_vessel_binarization": "nonzero",
-            "optic_disc_mask_source": (
-                "frame_center_1.91_mm_diameter_fallback"
-                if optic_disc.is_fallback
-                else "dopplerview_segmentation"
-            ),
+            **optic_disc_mask_provenance(optic_disc),
         }
     )
-    if optic_disc.is_fallback:
-        attrs["optic_disc_fallback_diameter_mm"] = DEFAULT_OPTIC_DISC_DIAMETER_MM
     return {
         schema.segmentation.gaps_legacy: _segmentation_value(
             _serialize_spatial_image(analysis_zones), attrs
         )
     }
+
+
+def _optic_disc_mask_source(optic_disc: OpticDisc) -> str:
+    if optic_disc.is_fallback:
+        return f"frame_center_{DEFAULT_OPTIC_DISC_DIAMETER_MM:g}_mm_diameter_fallback"
+    if optic_disc.has_measured_mask:
+        return "dopplerview_segmentation"
+    return "reconstructed_from_dopplerview_center_width_height"
+
+
+def optic_disc_mask_provenance(optic_disc: OpticDisc) -> dict[str, object]:
+    attrs = {"optic_disc_mask_source": _optic_disc_mask_source(optic_disc)}
+    if optic_disc.is_fallback:
+        attrs["optic_disc_fallback_diameter_mm"] = DEFAULT_OPTIC_DISC_DIAMETER_MM
+    return attrs
 
 
 def pack_gap_mask(mask: np.ndarray, path: str, attrs: dict[str, object]):
@@ -520,6 +511,19 @@ def _label_map_attrs(
         "r0_radius_pixels": np.int32(topology_disc_radius),
         "y_axis_direction": "increasing_toward_north",
     }
+
+
+def _pack_pixel_pitch(pixel_pitch: PixelPitch) -> tuple[np.ndarray, dict[str, object]]:
+    attrs: dict[str, object] = {
+        "unit": "m",
+        "definition": "effective retinal pixel pitch",
+        "source": pixel_pitch.source,
+        "source_pixel_pitch_xy_m": np.asarray(pixel_pitch.xy_m, dtype=np.float64),
+    }
+    if pixel_pitch.optic_disc_height_pixels is not None:
+        attrs["optic_disc_reference_height_mm"] = DEFAULT_OPTIC_DISC_DIAMETER_MM
+        attrs["optic_disc_height_pixels"] = pixel_pitch.optic_disc_height_pixels
+    return _segmentation_value(np.float32(pixel_pitch.isotropic_m), attrs)
 
 
 def _segmentation_value(data, attrs: dict[str, object]):

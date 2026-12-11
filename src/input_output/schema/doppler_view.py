@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from functools import partial
+from threading import Lock
+from typing import TYPE_CHECKING
 
 import numpy as np
 from input_output.readers.nodes import is_dataset
 
 from .base import SourceFileLayout, TypedSource
-from retinal_source_data import OpticDiscMeasurements
+from retinal_source_data import CalibratedSegmentation, OpticDiscMeasurements
+
+if TYPE_CHECKING:
+    from input_output.readers.h5 import RawH5SourceReader
+
+    from .holodoppler import HolodopplerSource
 
 DV_CONFIG_DIR_NAME = "json"
 DV_CONFIG_FILENAME = "DV_params.json"
@@ -45,25 +52,38 @@ DOPPLER_VIEW_LAYOUT = SourceFileLayout(
 class DopplerViewSource(TypedSource):
     """Typed access to the DopplerView HDF5 file and sidecar config."""
 
-    def __init__(self, reader, config=None, *, cache_small_arrays: bool = False) -> None:
+    def __init__(
+        self,
+        reader: RawH5SourceReader,
+        config: dict[str, object] | None = None,
+        *,
+        cache_small_arrays: bool = False,
+    ) -> None:
         super().__init__(reader, config)
         self.array = partial(reader.array, cache=cache_small_arrays)
-        self._aligned = {} if cache_small_arrays else None
+        self._calibrated: dict[
+            tuple[HolodopplerSource, tuple[int, int]], CalibratedSegmentation
+        ] = {}
+        self._calibration_lock = Lock()
 
-    def aligned_segmentation(self, image_shape, pixel_pitch_mm):
-        """Resolve one immutable segmentation for each HD frame and pixel pitch."""
-        from input_output.readers.canonical import _read_aligned_segmentation
+    def calibrated_segmentation(
+        self,
+        hd: HolodopplerSource,
+        image_shape: tuple[int, int],
+    ) -> CalibratedSegmentation:
+        """Resolve the disc and pixel pitch once per HD source and image shape."""
+        from input_output.readers.canonical import _read_calibrated_segmentation
 
-        if self._aligned is None:
-            return _read_aligned_segmentation(self, image_shape, pixel_pitch_mm)
-        key = (image_shape, pixel_pitch_mm)
-        if key not in self._aligned:
-            segmentation, metadata = _read_aligned_segmentation(self, image_shape, pixel_pitch_mm)
-            for mask in vars(segmentation.vessels).values():
-                if mask is not None:
-                    mask.setflags(write=False)
-            self._aligned[key] = segmentation, metadata
-        return self._aligned[key]
+        key = (hd, image_shape)
+        with self._calibration_lock:
+            if key not in self._calibrated:
+                result = _read_calibrated_segmentation(hd, self, image_shape)
+                segmentation, _, _ = result
+                for mask in vars(segmentation.vessels).values():
+                    if mask is not None:
+                        mask.setflags(write=False)
+                self._calibrated[key] = result
+            return self._calibrated[key]
 
     def retinal_mask(self, path: str, *, required: bool = False) -> np.ndarray | None:
         """Read one native retinal mask without choosing pipeline mask policy."""

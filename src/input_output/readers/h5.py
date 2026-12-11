@@ -1,11 +1,13 @@
 """Raw HD/DV HDF5 access and companion sidecar reading."""
 
+from __future__ import annotations
+
 import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import h5py
 from input_output.readers.nodes import is_dataset
@@ -14,6 +16,10 @@ import numpy as np
 from ..schema.base import SourceFileLayout, normalize_h5_path
 from ..schema.doppler_view import DOPPLER_VIEW_LAYOUT
 from ..schema.holodoppler import HOLODOPPLER_LAYOUT
+
+if TYPE_CHECKING:
+    from ..schema.doppler_view import DopplerViewSource
+    from ..schema.holodoppler import HolodopplerSource
 
 _MISSING = object()
 
@@ -214,20 +220,20 @@ class PipelineInputSource:
     ) -> Any:
         return self.h5.array(path, dtype=dtype, flatten=flatten, default=default)
 
-    def as_holodoppler(self):
+    def as_holodoppler(self) -> HolodopplerSource:
         return self._holodoppler
 
-    def as_dopplerview(self):
+    def as_dopplerview(self) -> DopplerViewSource:
         return self._dopplerview
 
     @cached_property
-    def _holodoppler(self):
+    def _holodoppler(self) -> HolodopplerSource:
         from ..schema import HolodopplerSource
 
         return HolodopplerSource(self.h5, self.config, cache_parameters=True)
 
     @cached_property
-    def _dopplerview(self):
+    def _dopplerview(self) -> DopplerViewSource:
         from ..schema import DopplerViewSource
 
         return DopplerViewSource(self.h5, self.config, cache_small_arrays=True)

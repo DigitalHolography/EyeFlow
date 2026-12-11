@@ -47,7 +47,7 @@ def export_velocity_flow_gifs(
     if video is None or video.shape[0] == 0:
         raise ValueError("The frame-by-frame velocity map is unavailable.")
     source = analysis.source_data.source
-    dt = source.holodoppler.timing.dt_seconds
+    dt = source.timing.dt_seconds
     if not isfinite(dt) or dt <= 0:
         raise ValueError("Velocity GIFs require a positive finite frame interval.")
 

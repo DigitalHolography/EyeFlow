@@ -42,7 +42,7 @@ def _inputs(ctx):
 def _profiles(ctx):
     inputs, boundaries = ctx.dag.require("inputs")
     artery, vein = extract_spatial_gradient_segments(ctx, inputs, prepared_topologies(ctx),
-        profile_settings=SegmentMeasurementSettings(pixel_size_mm=inputs.holodoppler.pixel_pitch.isotropic_mm))
+        profile_settings=SegmentMeasurementSettings(pixel_size_mm=inputs.pixel_pitch.isotropic_mm))
     outputs = pack_spatial_gradient_profile_outputs(artery, vein, boundaries, index_base=0)
     products = SpatialGradientProducts(artery, vein, outputs)
     accepted = ctx.dag.handoff("profiles", products)
@@ -58,7 +58,7 @@ def _lumen_figures(ctx):
         return
     inputs, boundaries = ctx.dag.require("inputs")
     products = ctx.dag.require("profiles")
-    period = mean_period_seconds(boundaries, float(inputs.holodoppler.timing.dt_seconds))
+    period = mean_period_seconds(boundaries, float(inputs.timing.dt_seconds))
     for vessel, segments in (("Artery", products.artery_segments), ("Vein", products.vein_segments)):
         path = f"{SPATIAL_GRADIENT_METRICS_ROOT}/{vessel}/Transverse/Masked/tk/lumen_size"
         payload = products.outputs.get(path)

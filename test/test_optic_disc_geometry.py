@@ -222,14 +222,12 @@ def test_explicit_new_geometry_overrides_even_invalid_legacy_count():
     assert geometry.stride_frac == pytest.approx(geometry.ring_width_frac / 2)
 
 
-def test_missing_measurements_fall_back_to_centered_physical_circle() -> None:
+def test_centered_fallback_uses_the_physical_diameter() -> None:
     shape = (101, 201)
     pixel_pitch_mm = 0.02
-    disc = OpticDisc.from_measurements(
-        None, None, None, None, shape, pixel_pitch_mm=pixel_pitch_mm
-    )
+    disc = OpticDisc.centered_fallback(shape, pixel_pitch_mm=pixel_pitch_mm)
     radius_scale = image_half_diagonal(*shape)
-    diameter = 1.91 / pixel_pitch_mm
+    diameter = 1.921 / pixel_pitch_mm
 
     assert disc.is_fallback
     assert disc.center == (shape[1] / 2.0, shape[0] / 2.0)
@@ -245,15 +243,13 @@ def test_missing_measurements_fall_back_to_centered_physical_circle() -> None:
 
 def test_physical_fallback_requires_valid_pixel_pitch() -> None:
     with pytest.raises(ValueError, match="pixel.pitch"):
-        OpticDisc.from_measurements(
-            None, None, None, None, (20, 30), pixel_pitch_mm=None
-        )
+        OpticDisc.centered_fallback((20, 30), pixel_pitch_mm=None)
 
 
 def test_mask_supplies_missing_center_and_bounding_box_dimensions() -> None:
     mask = np.zeros((20, 30), dtype=np.float32)
     mask[4:10, 8:17] = 1.0
-    disc = OpticDisc.from_measurements(
+    disc = OpticDisc.resolve_measurements(
         mask,
         np.asarray([np.nan, np.nan]),
         None,

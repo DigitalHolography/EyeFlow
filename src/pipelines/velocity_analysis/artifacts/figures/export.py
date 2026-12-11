@@ -110,7 +110,7 @@ def export_pulse_pngs(
     source_data = context.source_data
     source = source_data.source
     vessels = source.segmentation.vessels
-    timing = source.holodoppler.timing
+    timing = source.timing
     velocity = context.velocity
     frame_count = int(velocity.continuous("artery", raw=True).size)
     pulse_context = PulseFigureContext(

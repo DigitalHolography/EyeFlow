@@ -126,7 +126,7 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
     velocity_values = np.ones(shape, dtype=np.float32)
     timing = SimpleNamespace(dt_seconds=0.1)
     source = SimpleNamespace(
-        holodoppler=SimpleNamespace(timing=timing),
+        timing=timing,
         segmentation=SimpleNamespace(vessels=SimpleNamespace(artery=vessel_mask, vein=vein_mask)),
     )
     velocity = SimpleNamespace(

@@ -71,8 +71,8 @@ calibration omits calibrated tables, metrics, and frequency figures while
 retaining available power spectra.
 
 Frame interval is `batch_stride / sampling_freq` seconds. The HD `pixel_pitch`
-JSON value is `[x, y]` in metres; consumers requiring isotropic pitch validate
-it before conversion.
+JSON value is `[x, y]` in metres. EyeFlow requires approximately equal values
+when using the HD pitch.
 
 ## DV source and spatial alignment
 
@@ -86,10 +86,20 @@ for vessel support; choroid mask uses nonzero. Missing or malformed optional
 sources have different policies: absence may skip a dependent product, while a
 present malformed source fails validation.
 
-When optic-disc geometry cannot be used, the canonical source creates a circle
-centered on the image with physical diameter 1.91 mm. This requires calibrated
-pixel pitch and disables vein measurement while retaining vein background
-support. `pipelines/vessel_inputs.py` owns that policy.
+EyeFlow assumes a physical optic-disc height of 1.921 mm and divides it by the
+disc height in pixels after alignment to the HD frame. A usable disc mask
+supplies its vertical span when the height is missing. The resulting
+isotropic pitch calibrates physical vessel measurements and is written in
+metres to `/Meta/PixelPitch_m` with its source and reference height.
+EyeFlow resolves and shares the optic disc and pixel pitch for each HD image
+shape. When DopplerView provides a center, width, and height without a mask,
+EyeFlow reconstructs the ellipse once and uses it for the published optic-disc
+mask and capillary gap support.
+
+When optic-disc geometry cannot be used, EyeFlow uses the HD pitch for
+measurements and for the size of the centered 1.921 mm fallback circle.
+`/Meta/PixelPitch_m` records the HD source in that case. The centered fallback
+disables vein measurement while retaining vein background support.
 
 Calculations use native `(y, x)` masks alongside HD images. Output
 segmentation and 2-D maps flip Y once and transpose to EyeFlow's lower-left

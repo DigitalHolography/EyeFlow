@@ -1,6 +1,9 @@
 """Pipeline access to canonical HD/DV retinal source data."""
 
+from __future__ import annotations
+
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -13,10 +16,14 @@ from input_output.readers.canonical import (
 from retinal_source_data import RetinalSourceData
 from velocity_calibration import DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
 
+if TYPE_CHECKING:
+    from input_output.schema import DopplerViewSource, HolodopplerSource
+    from pipeline_engine import PipelineContext
+
 
 def load_retinal_source_data(
-    hd,
-    dv,
+    hd: HolodopplerSource,
+    dv: DopplerViewSource,
     *,
     velocity_estimation_method: str = "doppler_moments",
     include_spectrograms: bool = True,
@@ -43,7 +50,7 @@ def load_retinal_source_data(
     return replace(source, segmentation=replace(segmentation, vessels=vessels))
 
 
-def load_vessel_topology_inputs(ctx) -> RetinalSourceData:
+def load_vessel_topology_inputs(ctx: PipelineContext) -> RetinalSourceData:
     """Resolve the method-specific source while preserving shared topology fallback."""
     ctx.require_inputs("hd", "dv")
     cached = ctx.state.get("velocity_source")

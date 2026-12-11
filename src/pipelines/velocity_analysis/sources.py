@@ -72,10 +72,9 @@ class VelocityAnalysisSources:
             )
         elif source.velocity_estimation_method != self.velocity_estimation_method:
             raise ValueError("Cached retinal source uses a different velocity method.")
-        pixel_pitch = source.holodoppler.pixel_pitch
         return VelocityAnalysisSourceData(
             source=source,
-            profile_settings=self._profile_settings(pixel_pitch),
+            profile_settings=self._profile_settings(source.pixel_pitch),
             provenance=_source_provenance(self.hd, self.dv, source),
         )
 
@@ -119,11 +118,12 @@ def _source_provenance(
         "hd_source_file": str(hd.filename or ""),
         "dv_source_file": str(dv.filename or ""),
         "has_retinal_labeled_vessels": segmentation.vessels.labeled is not None,
-        "has_optic_disc_mask": (optic_disc.mask is not None and not optic_disc.is_fallback),
+        "has_optic_disc_mask": optic_disc.has_measured_mask,
         "has_optic_disc_center": True,
         "optic_disc_geometry_fallback": optic_disc.is_fallback,
         "vein_analysis_enabled": not optic_disc.is_fallback,
-        "pixel_pitch_xy_m": list(source.holodoppler.pixel_pitch.xy_m),
+        "pixel_pitch_xy_m": list(source.pixel_pitch.xy_m),
+        "pixel_pitch_source": source.pixel_pitch.source,
         "dv_spatial_axes_swapped_to_match_hd": (
             source.doppler_view.spatial_axes_swapped_to_match_hd
         ),

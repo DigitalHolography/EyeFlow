@@ -126,7 +126,7 @@ def _inputs(ctx):
 def _segments(ctx):
     retinal, source, _, _ = ctx.dag.require("inputs")
     artery, vein = _build_segments(ctx, retinal, source, segments_required=True)
-    dt = float(source.source.holodoppler.timing.dt_seconds)
+    dt = float(source.source.timing.dt_seconds)
     segments = tuple(replace(value, filtered_signal=lowpass_velocity_signals(
         value.profile.segment_signal, dt_seconds=dt)) if value is not None else None
         for value in (artery, vein))
@@ -340,7 +340,7 @@ def _run_velocity_per_beat_analysis(
     *,
     harmonic_count: int,
 ) -> PerBeatAnalysisResult:
-    timing = source_data.source.holodoppler.timing
+    timing = source_data.source.timing
     arterial_velocity_signal, venous_velocity_signal = _raw_velocity_signals_for_per_beat(retinal)
     artery_segment_signal = _waveform_segment_input(artery_segments)
     vein_segment_signal = _waveform_segment_input(vein_segments)

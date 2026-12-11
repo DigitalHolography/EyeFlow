@@ -203,29 +203,50 @@ def test_publishes_cutoff_gaps_with_dilated_vessels_and_aligns_all_sources(sourc
 
 
 @pytest.mark.parametrize("geometry_only", [False, True])
-def test_missing_disc_mask_excludes_centered_physical_circle(source_pair, geometry_only):
+def test_gap_and_segmentation_outputs_use_the_same_disc_without_a_dv_mask(
+    source_pair, geometry_only
+):
     hd, dv = source_pair
     shape = hd["moment0"].shape[-2:]
     dv.create_dataset(DV_RETINAL_VESSEL_LOGITS_PATH, data=np.zeros(shape))
     dv.create_dataset(DV_CHOROID_VESSEL_MASK_PATH, data=np.zeros(shape))
     if geometry_only:
-        dv.create_dataset("segmentation/OpticDisc/center", data=[1.0, 1.0])
+        dv.create_dataset("segmentation/OpticDisc/center", data=[16.0, 18.0])
         dv.create_dataset("segmentation/OpticDisc/width", data=2.0)
-        dv.create_dataset("segmentation/OpticDisc/height", data=2.0)
+        dv.create_dataset("segmentation/OpticDisc/height", data=4.0)
     y, x = np.ogrid[: shape[0], : shape[1]]
     distance_squared = (x - shape[1] / 2.0) ** 2 + (y - shape[0] / 2.0) ** 2
-    fallback_disc = distance_squared <= (1.91 / 0.2 / 2) ** 2
-    expected = (distance_squared <= (0.4 * shape[1]) ** 2) & ~fallback_disc
+    if geometry_only:
+        expected_disc = (x - 16.0) ** 2 + ((y - 18.0) / 2.0) ** 2 <= 1.0
+    else:
+        expected_disc = distance_squared <= (1.921 / 0.2 / 2) ** 2
+    expected_gaps = (distance_squared <= (0.4 * shape[1]) ** 2) & ~expected_disc
     ctx = _ctx(hd, dv)
 
     metrics = _run_topology(ctx)
 
-    np.testing.assert_array_equal(capillary_zones(ctx), expected)
-    path = EyeFlowOutputPaths.active().segmentation.gaps_legacy
-    assert metrics[path][1]["optic_disc_fallback_diameter_mm"] == 1.91
-    if not geometry_only:
-        disc_mask = metrics[EyeFlowOutputPaths.active().segmentation.optic_disc.mask][0]
-        np.testing.assert_array_equal(disc_mask, np.flip(fallback_disc, axis=0).T)
+    paths = EyeFlowOutputPaths.active().segmentation
+    np.testing.assert_array_equal(capillary_zones(ctx), expected_gaps)
+    disc_mask, disc_attrs = metrics[paths.optic_disc.mask]
+    np.testing.assert_array_equal(disc_mask, np.flip(expected_disc, axis=0).T)
+    for path in (paths.gaps_legacy, paths.gaps):
+        gap_mask, gap_attrs = metrics[path]
+        np.testing.assert_array_equal(gap_mask, np.flip(expected_gaps, axis=0).T)
+        assert gap_attrs["optic_disc_mask_source"] == disc_attrs["source"]
+        if geometry_only:
+            assert disc_attrs["source"] == "reconstructed_from_dopplerview_center_width_height"
+            assert "optic_disc_fallback_diameter_mm" not in gap_attrs
+        else:
+            assert gap_attrs["optic_disc_fallback_diameter_mm"] == 1.921
+    pitch_m, pitch_attrs = metrics[paths.pixel_pitch_m]
+    if geometry_only:
+        assert pitch_m == pytest.approx(1.921e-3 / 4.0)
+        assert pitch_attrs["source"] == "DopplerView optic-disc height"
+        assert pitch_attrs["optic_disc_reference_height_mm"] == 1.921
+        assert pitch_attrs["optic_disc_height_pixels"] == 4.0
+    else:
+        assert pitch_m == pytest.approx(0.0002)
+        assert pitch_attrs["source"] == "Holodoppler HD_parameters.pixel_pitch"
 
 
 @pytest.mark.parametrize("missing", ["retinal", "choroid", "both"])
@@ -298,7 +319,7 @@ def test_m0ff_vessel_union_gap_intersection_persistence_and_spectral_consumer(
         disc[12, 34] = True
         disc_y, disc_x = 12, 34
     else:
-        disc = ((x - shape[1] / 2) ** 2 + (y - shape[0] / 2) ** 2) <= (1.91 / 0.2 / 2) ** 2
+        disc = ((x - shape[1] / 2) ** 2 + (y - shape[0] / 2) ** 2) <= (1.921 / 0.2 / 2) ** 2
         disc_y, disc_x = shape[0] // 2, shape[1] // 2
     assert not combined[disc_y, disc_x]
     allowed = _reference_zones(np.zeros(shape, bool), np.zeros(shape, bool), disc)

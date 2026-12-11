@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from app_settings import validate_velocity_estimation_method
 from calculations.topology import OpticDisc
 from retinal_source_data import (
+    CalibratedSegmentation,
     DopplerViewMetadata,
     ImageMaps,
+    PixelPitch,
     RetinalSegmentation,
     RetinalSourceData,
     VesselMasks,
@@ -18,10 +23,16 @@ from velocity_calibration import (
     validate_band_ratio_frequency_scale_hz,
 )
 
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike
+
+    from input_output.schema.doppler_view import DopplerViewSource
+    from input_output.schema.holodoppler import HolodopplerSource
+
 
 def load_retinal_source_data(
-    hd,
-    dv,
+    hd: HolodopplerSource,
+    dv: DopplerViewSource,
     *,
     velocity_estimation_method: str = "doppler_moments",
     include_spectrograms: bool = True,
@@ -41,6 +52,7 @@ def load_retinal_source_data(
     )
     if method == "frequency_bands":
         band_lf, band_hf = hd.frequency_bands()
+        spatial_reference = band_lf
         image_maps = ImageMaps(
             moment0=_optional_moment(hd.moment0),
             moment2=_optional_moment(hd.moment2),
@@ -48,94 +60,100 @@ def load_retinal_source_data(
             band_hf=band_hf,
             spectograms=hd.spectrograms() if include_spectrograms else None,
         )
-        spatial_reference = band_lf
     else:
+        spatial_reference = hd.moment0(required=True)
         image_maps = ImageMaps(
-            moment0=hd.moment0(required=True),
+            moment0=spatial_reference,
             moment2=hd.moment2(required=True),
             spectograms=hd.spectrograms() if include_spectrograms else None,
         )
-        spatial_reference = image_maps.moment0
-    spatial_shape = tuple(int(size) for size in spatial_reference.shape[-2:])
-    metadata = hd.metadata()
-    align_segmentation = getattr(dv, "aligned_segmentation", None)
-    if align_segmentation is None:
-        segmentation, dv_metadata = _read_aligned_segmentation(dv, spatial_shape, metadata.pixel_pitch.isotropic_mm)
-    else:
-        segmentation, dv_metadata = align_segmentation(spatial_shape, metadata.pixel_pitch.isotropic_mm)
+    height, width = spatial_reference.shape[-2:]
+    image_shape = (int(height), int(width))
+    segmentation, dv_metadata, pixel_pitch = dv.calibrated_segmentation(hd, image_shape)
     return RetinalSourceData(
         image_maps=image_maps,
         segmentation=segmentation,
-        holodoppler=metadata,
+        timing=hd.timing(),
+        pixel_pitch=pixel_pitch,
         doppler_view=dv_metadata,
         velocity_estimation_method=method,
         band_ratio_frequency_scale_hz=frequency_scale_hz,
     )
 
 
-def _read_aligned_segmentation(dv, spatial_shape, pixel_pitch_mm):
-    artery_mask, artery_swapped = align_mask(
+def _read_calibrated_segmentation(
+    hd: HolodopplerSource,
+    dv: DopplerViewSource,
+    image_shape: tuple[int, int],
+) -> CalibratedSegmentation:
+    """Use the disc height for calibration when DopplerView supplies usable geometry."""
+    vessels, optic_disc, dv_metadata = _read_aligned_measurements(dv, image_shape)
+    height_pixels = optic_disc.height if optic_disc is not None else None
+    pixel_pitch = PixelPitch.from_optic_disc_height(height_pixels) or hd.pixel_pitch()
+
+    if optic_disc is None:
+        optic_disc = OpticDisc.centered_fallback(
+            image_shape, pixel_pitch_mm=pixel_pitch.isotropic_mm
+        )
+    segmentation = RetinalSegmentation(vessels=vessels, optic_disc=optic_disc)
+    return segmentation, dv_metadata, pixel_pitch
+
+
+def _read_aligned_measurements(
+    dv: DopplerViewSource,
+    image_shape: tuple[int, int],
+) -> tuple[VesselMasks, OpticDisc | None, DopplerViewMetadata]:
+    """Align the vessel masks and any measured optic disc to the HD image."""
+    artery_mask, axes_swapped = align_mask(
         dv.retinal_artery_mask(),
-        spatial_shape,
+        image_shape,
         "retinal_artery_mask",
     )
     source_vein_mask = apply_mask_alignment(
         dv.retinal_vein_mask(),
-        spatial_shape,
+        image_shape,
         "retinal_vein_mask",
-        swapped=artery_swapped,
+        swapped=axes_swapped,
     )
-    dv_spatial_shape = spatial_shape[::-1] if artery_swapped else spatial_shape
-    disc_values = dv.optic_disc_measurements()
-    optic_disc = OpticDisc.from_measurements(
-        mask=disc_values.mask,
-        center=disc_values.center,
-        width=disc_values.width,
-        height=disc_values.height,
-        image_shape=dv_spatial_shape,
-        pixel_pitch_mm=pixel_pitch_mm,
+    dv_image_shape = image_shape[::-1] if axes_swapped else image_shape
+    disc_measurements = dv.optic_disc_measurements()
+    optic_disc = OpticDisc.resolve_measurements(
+        mask=disc_measurements.mask,
+        center=disc_measurements.center,
+        width=disc_measurements.width,
+        height=disc_measurements.height,
+        image_shape=dv_image_shape,
     )
-    if artery_swapped:
+    if optic_disc is not None and axes_swapped:
         optic_disc = optic_disc.transposed()
-    if optic_disc.mask is not None and optic_disc.mask.shape != spatial_shape:
-        raise ValueError(
-            "optic-disc mask must share the DopplerView vessel-mask frame; "
-            f"expected {spatial_shape}, got {optic_disc.mask.shape}."
-        )
     labeled_vessels = apply_optional_mask_alignment(
         dv.retinal_labeled_vessels(),
-        spatial_shape,
+        image_shape,
         "retinal_labeled_vessels",
-        swapped=artery_swapped,
+        swapped=axes_swapped,
     )
     retinal_vessel_mask = apply_optional_mask_alignment(
         dv.retinal_vessel_mask(),
-        spatial_shape,
+        image_shape,
         "retinal_vessel_segmentation_logits",
-        swapped=artery_swapped,
+        swapped=axes_swapped,
     )
     choroid_vessel_mask = apply_optional_mask_alignment(
         dv.choroid_vessel_mask(),
-        spatial_shape,
+        image_shape,
         "choroid_vessel_mask",
-        swapped=artery_swapped,
+        swapped=axes_swapped,
     )
-    return (
-        RetinalSegmentation(
-            vessels=VesselMasks(
-                artery=artery_mask,
-                vein=source_vein_mask,
-                labeled=labeled_vessels,
-                velocity_background=(artery_mask | source_vein_mask),
-                retinal_vessel_mask=retinal_vessel_mask,
-                choroid_vessel_mask=choroid_vessel_mask,
-            ),
-            optic_disc=optic_disc,
-        ),
-        DopplerViewMetadata(
-            spatial_axes_swapped_to_match_hd=artery_swapped,
-        ),
+    vessels = VesselMasks(
+        artery=artery_mask,
+        vein=source_vein_mask,
+        labeled=labeled_vessels,
+        velocity_background=(artery_mask | source_vein_mask),
+        retinal_vessel_mask=retinal_vessel_mask,
+        choroid_vessel_mask=choroid_vessel_mask,
     )
+    dv_metadata = DopplerViewMetadata(spatial_axes_swapped_to_match_hd=axes_swapped)
+    return vessels, optic_disc, dv_metadata
 
 
 def align_spectrogram_frame(frame: np.ndarray) -> np.ndarray:
@@ -157,7 +175,7 @@ def iter_aligned_spectrogram_frames(spectrograms):
         yield align_spectrogram_frame(spectrograms[index])
 
 
-def _optional_moment(loader):
+def _optional_moment(loader: Callable[[], object | None]) -> object | None:
     """Keep band velocity available when a moments input for timing is unusable."""
     try:
         return loader()
@@ -166,7 +184,7 @@ def _optional_moment(loader):
 
 
 def align_mask(
-    array,
+    array: ArrayLike,
     shape: tuple[int, int],
     name: str,
 ) -> tuple[np.ndarray, bool]:
@@ -179,7 +197,7 @@ def align_mask(
 
 
 def apply_mask_alignment(
-    array,
+    array: ArrayLike,
     shape: tuple[int, int],
     name: str,
     *,
@@ -192,7 +210,7 @@ def apply_mask_alignment(
 
 
 def apply_spatial_alignment(
-    array,
+    array: ArrayLike,
     shape: tuple[int, int],
     name: str,
     *,
@@ -209,7 +227,7 @@ def apply_spatial_alignment(
 
 
 def apply_optional_mask_alignment(
-    array,
+    array: ArrayLike | None,
     shape: tuple[int, int],
     name: str,
     *,

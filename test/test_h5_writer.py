@@ -40,6 +40,9 @@ class H5WriterTests(unittest.TestCase):
             }))
             h5file.create_dataset("segmentation/Retina/artery_mask", data=np.ones((2, 3)))
             h5file.create_dataset("segmentation/Retina/vein_mask", data=np.zeros((2, 3)))
+            h5file.create_dataset("segmentation/OpticDisc/center", data=[1.0, 0.5])
+            h5file.create_dataset("segmentation/OpticDisc/height", data=2.0)
+            h5file.create_dataset("segmentation/OpticDisc/width", data=3.0)
             for name in ("moment0", "moment2", HD_BAND_LF_PATH, HD_BAND_HF_PATH):
                 h5file.create_dataset(name, data=np.ones((4, 2, 3)))
             reader = RawH5SourceReader(h5file=h5file, label="source")
@@ -66,16 +69,21 @@ class H5WriterTests(unittest.TestCase):
                 bands = load_retinal_source_data(
                     hd, dv, velocity_estimation_method="frequency_bands", include_spectrograms=False,
                 )
-                self.assertIs(moments.holodoppler, bands.holodoppler)
+                self.assertIs(moments.pixel_pitch, bands.pixel_pitch)
                 self.assertIs(moments.segmentation, bands.segmentation)
+                self.assertAlmostEqual(moments.pixel_pitch.isotropic_m, 1.921e-3 / 2)
+                self.assertEqual(hd.pixel_pitch().xy_m, (20e-6, 20e-6))
                 self.assertFalse(bands.segmentation.vessels.artery.flags.writeable)
                 self.assertIs(bands.image_maps.band_lf, hd.frequency_bands()[0])
                 resolve_bands.assert_called_once()
                 resolve_disc.assert_called_once()
 
-                transposed, metadata = dv.aligned_segmentation((3, 2), 0.02)
+                result = dv.calibrated_segmentation(hd, (3, 2))
+                transposed, metadata, pixel_pitch = result
                 self.assertEqual(transposed.vessels.artery.shape, (3, 2))
                 self.assertTrue(metadata.spatial_axes_swapped_to_match_hd)
+                self.assertAlmostEqual(pixel_pitch.isotropic_m, 1.921e-3 / 3)
+                self.assertIs(result, dv.calibrated_segmentation(hd, (3, 2)))
                 self.assertEqual(resolve_disc.call_count, 2)
 
     def test_default_compression_preserves_float32_bits(self) -> None:

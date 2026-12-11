@@ -48,6 +48,7 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
             expected_optic_disc_mask.T,
         )
         self.assertEqual(source.segmentation.optic_disc.center, (2.0, 1.0))
+        self.assertAlmostEqual(1.921 / 3.0, source_data.profile_settings.pixel_size_mm)
         self.assertTrue(source_data.provenance["dv_spatial_axes_swapped_to_match_hd"])
         self.assertTrue(source_data.provenance["has_optic_disc_mask"])
 
@@ -67,8 +68,9 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
         vessels = source_data.source.segmentation.vessels
         self.assertTrue(disc.is_fallback)
         self.assertEqual((2.0, 1.0), disc.center)
-        self.assertAlmostEqual(1.91 / 0.02, disc.width)
-        self.assertAlmostEqual(1.91 / 0.02, disc.height)
+        self.assertAlmostEqual(1.921 / 0.02, disc.width)
+        self.assertAlmostEqual(1.921 / 0.02, disc.height)
+        self.assertAlmostEqual(0.02, source_data.profile_settings.pixel_size_mm)
         self.assertEqual((2, 4), disc.mask.shape)
         self.assertTrue(np.all(disc.mask))
         self.assertFalse(np.any(vessels.vein))
@@ -76,6 +78,16 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
             vessels.velocity_background,
             vein_raw.T,
         )
+
+    def test_missing_optic_disc_and_hd_pitch_fail_source_loading(self) -> None:
+        with self._source_pair() as (hd_source, dv_source):
+            self._write_hd(hd_source, pixel_pitch=None)
+            with h5py.File(dv_source, "w") as dv:
+                dv.create_dataset("segmentation/Retina/artery_mask", data=np.zeros((2, 4), bool))
+                dv.create_dataset("segmentation/Retina/vein_mask", data=np.zeros((2, 4), bool))
+
+            with self.assertRaisesRegex(KeyError, "pixel_pitch"):
+                self._load_sources(hd_source, dv_source)
 
     def test_hd_pixel_pitch_has_no_legacy_fallback_and_must_be_isotropic(self) -> None:
         with self._source_pair() as (hd_source, _):
@@ -139,42 +151,52 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
             np.ones((3, 2, 4), dtype=np.float32),
         )
 
-    def test_profile_settings_use_hd_pixel_pitch_with_legacy_dv_config(self) -> None:
+    def test_profile_settings_use_optic_disc_height_with_legacy_dv_config(self) -> None:
         artery = np.zeros((2, 4), dtype=bool)
         vein = ~artery
-        with self._source_pair() as (hd_source, dv_source):
-            self._write_hd(hd_source)
-            with h5py.File(dv_source, "w") as dv:
-                self._write_segmentation(dv, artery, vein)
-
-            source_data = self._load_sources(
+        for hd_pitch, use_mask in (
+            ([20e-6, 20e-6], False),
+            (None, False),
+            ([20e-6, 21e-6], True),
+        ):
+            with self.subTest(hd_pitch=hd_pitch, use_mask=use_mask), self._source_pair() as (
                 hd_source, dv_source,
-                dv_config={"VelocityEstimation": {"LocalBackgroundDist": "legacy"}},
-            )
+            ):
+                self._write_hd(hd_source, pixel_pitch=hd_pitch)
+                with h5py.File(dv_source, "w") as dv:
+                    self._write_segmentation(dv, artery, vein)
+                    if use_mask:
+                        disc = dv["segmentation/OpticDisc"]
+                        del disc["height"]
+                        disc["mask"][:, :1] = True
 
-        cross_section = source_data.profile_settings
-        self.assertAlmostEqual(0.02, cross_section.pixel_size_mm)
-        self.assertEqual(
-            (20e-6, 20e-6),
-            source_data.source.holodoppler.pixel_pitch.xy_m,
-        )
-        self.assertEqual(512.0, cross_section.working_memory_mb)
-        self.assertEqual(0.95, cross_section.submask_size_percentile_kept)
+                source_data = self._load_sources(
+                    hd_source, dv_source,
+                    dv_config={"VelocityEstimation": {"LocalBackgroundDist": "legacy"}},
+                )
+
+                cross_section = source_data.profile_settings
+                expected_height_pixels = 2 if use_mask else 4
+                expected_pitch_mm = 1.921 / expected_height_pixels
+                self.assertAlmostEqual(expected_pitch_mm, cross_section.pixel_size_mm)
+                np.testing.assert_allclose(
+                    source_data.source.pixel_pitch.xy_m,
+                    [expected_pitch_mm * 1e-3] * 2,
+                )
+                self.assertEqual(512.0, cross_section.working_memory_mb)
+                self.assertEqual(0.95, cross_section.submask_size_percentile_kept)
 
     @staticmethod
-    def _write_hd(path: Path) -> None:
+    def _write_hd(path: Path, *, pixel_pitch=(20e-6, 20e-6)) -> None:
+        parameters = {"sampling_freq": 100.0, "batch_stride": 10.0}
+        if pixel_pitch is not None:
+            parameters["pixel_pitch"] = pixel_pitch
         with h5py.File(path, "w") as hd:
             hd.create_dataset("moment0", data=np.ones((3, 2, 4), dtype=np.float32))
             hd.create_dataset("moment2", data=np.ones((3, 2, 4), dtype=np.float32))
             hd.create_dataset(
                 "HD_parameters",
-                data=json.dumps(
-                    {
-                        "pixel_pitch": [20e-6, 20e-6],
-                        "sampling_freq": 100.0,
-                        "batch_stride": 10.0,
-                    }
-                ),
+                data=json.dumps(parameters),
             )
 
     @staticmethod

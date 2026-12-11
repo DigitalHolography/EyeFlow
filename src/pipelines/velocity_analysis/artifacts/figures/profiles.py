@@ -26,7 +26,7 @@ def export_cross_section_profile_artifacts(
     del max_gif_frames
     paths: list[Path] = []
     source_data = context.source_data
-    timing = source_data.source.holodoppler.timing
+    timing = source_data.source.timing
     velocity_label = resolve_velocity_semantics(
         getattr(context, "velocity", None)
     ).axis_label

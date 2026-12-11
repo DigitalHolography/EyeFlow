@@ -19,7 +19,6 @@ from .holodoppler import (
 )
 from retinal_source_data import (
     DopplerViewMetadata,
-    HolodopplerMetadata,
     HolodopplerTiming,
     ImageMaps,
     OpticDiscMeasurements,
@@ -41,7 +40,6 @@ __all__ = [
     "DopplerViewMetadata",
     "DopplerViewSource",
     "EyeFlowOutputPaths",
-    "HolodopplerMetadata",
     "HolodopplerSource",
     "HolodopplerTiming",
     "ImageMaps",

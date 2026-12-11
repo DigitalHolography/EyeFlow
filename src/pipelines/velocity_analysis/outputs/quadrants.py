@@ -79,7 +79,7 @@ def _pack_region_velocity_outputs(
     filtered = getattr(segments, "filtered_signal", None)
     if filtered is None:
         filtered = lowpass_velocity_signals(
-            values, dt_seconds=float(source_data.source.holodoppler.timing.dt_seconds)
+            values, dt_seconds=float(source_data.source.timing.dt_seconds)
         )
     raw_path = getattr(schema.analysis, f"retinal_{vessel_name}_velocity_signal")
     filtered_path = getattr(schema.analysis, f"retinal_{vessel_name}_velocity_signal_filtered")
