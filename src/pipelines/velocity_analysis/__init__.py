@@ -1,6 +1,6 @@
 """Selectable velocity analysis products."""
 
-from pipeline_engine import PipelineOption, pipeline
+from pipeline_engine import PipelineContext, PipelineOption, StageGraph, pipeline
 from pipeline_engine.product_exchange import ProductRequirement
 
 from .runner import velocity_analysis
@@ -71,7 +71,7 @@ from .runner import run_velocity_analysis, velocity_analysis_graph
     graph_factory=velocity_analysis_graph,
     input_slot="both",
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     return run_velocity_analysis(ctx)
 
 

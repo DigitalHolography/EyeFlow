@@ -1,8 +1,10 @@
 """Executable spectral stages and once-per-run orchestration."""
 
+from collections.abc import Iterable
 from functools import partial
 
 from input_output.schema import EyeFlowOutputPaths
+from pipeline_engine import PipelineContext
 from pipeline_engine.stage_graph import StageGraph, StageSpec, ProductSpec
 from pipeline_engine.stage_graph import InputAccess, InputUse
 from pipelines.topology_core.runner import optional_capillary_zones
@@ -109,7 +111,7 @@ def _figures(ctx):
         export_spectrogram_figures(ctx.output, dt_seconds=dt)
 
 
-def spectral_graph(*, options=()):
+def spectral_graph(*, options: Iterable[str] = ()) -> StageGraph:
     product = lambda name: (ProductSpec(name, pack=_packed),)
     return StageGraph((
         StageSpec("source", _source, products=(ProductSpec("source"),),
@@ -126,7 +128,7 @@ def spectral_graph(*, options=()):
     ))
 
 
-def run_low_freq_spectra(ctx):
+def run_low_freq_spectra(ctx: PipelineContext) -> StageGraph:
     from pipeline_engine.context import require_managed_runtime
     require_managed_runtime(ctx, "low_freq_spectra")
     return spectral_graph(options=ctx.options_for("low_freq_spectra"))

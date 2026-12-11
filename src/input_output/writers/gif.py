@@ -1,5 +1,6 @@
 """Stream full GIF frames without keeping the animation in memory."""
 
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from input_output.artifact_ownership import register_artifact_path
 
 
 @contextmanager
-def open_gif_frames(path: Path):
+def open_gif_frames(path: Path) -> Iterator[Callable[[Image.Image, int], None]]:
     """Yield a frame writer for an infinitely looping GIF with a fixed canvas."""
     path.parent.mkdir(parents=True, exist_ok=True)
     register_artifact_path(path, writing=True)

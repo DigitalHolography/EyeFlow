@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import numpy as np
 
 from input_output.output_manager import OutputType
 from input_output.reports import write_html_report, write_pdf_report
 from input_output.writers.png import REPORT_IMAGES_STATE
-from pipeline_engine import ProductSpec, StageGraph, StageSpec
+from pipeline_engine import PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 
 from .artifacts import export_moments_report_figures
@@ -71,7 +73,7 @@ def _html_report(ctx) -> None:
     ctx.log(f"Velocity/BVR HTML report generated: {path}")
 
 
-def pdf_report_graph(*, options=()):
+def pdf_report_graph(*, options: Iterable[str] = ()) -> StageGraph:
     """Build independent PDF, HTML, and reusable-figure report stages."""
 
     return StageGraph(
@@ -103,7 +105,7 @@ def pdf_report_graph(*, options=()):
     )
 
 
-def run_pdf_report(ctx):
+def run_pdf_report(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "pdf_report")
     return pdf_report_graph(options=ctx.options_for("pdf_report"))
 

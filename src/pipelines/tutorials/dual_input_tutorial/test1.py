@@ -1,5 +1,5 @@
 import numpy as np
-from pipeline_engine import pipeline
+from pipeline_engine import PipelineContext, pipeline
 
 
 @pipeline(
@@ -9,7 +9,7 @@ from pipeline_engine import pipeline
     input_slot="hd",
     visibility="hidden",
 )
-def run(ctx) -> None:
+def run(ctx: PipelineContext) -> None:
     """
     This is the first half of a tiny DAG tutorial.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 
 from calculations.math import (
     SlidingWindowMethod,
@@ -79,7 +80,7 @@ def mask_derived_lumen_geometry(
     return tuple(diameters), tuple(mask_areas), radial_widths
 
 
-def circular_lumen_flow(velocity, diameter_mm) -> np.ndarray:
+def circular_lumen_flow(velocity: ArrayLike, diameter_mm: ArrayLike) -> NDArray[np.float32]:
     """Apply the diameter-width correction to circular-lumen flow."""
 
     velocity_tbkr = np.asarray(velocity, dtype=np.float32)
@@ -104,7 +105,7 @@ def circular_lumen_flow(velocity, diameter_mm) -> np.ndarray:
     )
 
 
-def total_masked_edges_flow(masked_edges) -> np.ndarray:
+def total_masked_edges_flow(masked_edges: ArrayLike) -> NDArray[np.float32]:
     """Apply the established temporal, branch, and radius reductions."""
 
     values = np.asarray(masked_edges, dtype=np.float32)

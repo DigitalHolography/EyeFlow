@@ -1,6 +1,6 @@
 """Selectable, once-per-run low-frequency spectral analysis."""
 
-from pipeline_engine import pipeline
+from pipeline_engine import PipelineContext, StageGraph, pipeline
 
 
 from .runner import spectral_graph, run_low_freq_spectra
@@ -16,5 +16,5 @@ from .runner import spectral_graph, run_low_freq_spectra
     run_once=True,
     graph_factory=spectral_graph,
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     return run_low_freq_spectra(ctx)

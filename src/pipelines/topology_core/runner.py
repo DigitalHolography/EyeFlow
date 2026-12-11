@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -144,7 +144,7 @@ def _pack_topology(
     return outputs
 
 
-def topology_graph(*, options=()):
+def topology_graph(*, options: Iterable[str] = ()) -> StageGraph:
     return StageGraph((
         StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),), inputs=(
             InputUse("hd.metadata", InputAccess.SMALL),
@@ -168,7 +168,7 @@ def topology_graph(*, options=()):
     ))
 
 
-def run_topology_core(ctx):
+def run_topology_core(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "topology_core")
     return topology_graph(options=ctx.options_for("topology_core"))
 

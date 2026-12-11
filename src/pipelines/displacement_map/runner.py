@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from runtime_limits import cap_parallel_jobs, thread_allowance
 
 import h5py
@@ -32,6 +33,9 @@ from calculations.temporal_reference import compute_mean_reference
 from .constants import DEFAULT_REGISTRATION_METHOD, RegistrationMethod
 from .logging import logged_stage
 from .parameters import MotionMapConfig
+
+if TYPE_CHECKING:
+    from pipeline_engine.context import PipelineContext
 
 
 MAGNITUDE_VIDEO_FILENAME = "displacement_magnitude.avi"
@@ -74,7 +78,9 @@ class DisplacementMapInputs:
     fps: float
 
 
-def run_displacement_map(ctx, config=None):
+def run_displacement_map(
+    ctx: PipelineContext, config: DisplacementMapPipelineConfig | None = None,
+) -> StageGraph:
     """Return the registration graph; runtime owns its invocation."""
     from pipeline_engine.context import require_managed_runtime
     require_managed_runtime(ctx, "displacement_map")
@@ -82,7 +88,7 @@ def run_displacement_map(ctx, config=None):
     return displacement_graph(config or DisplacementMapPipelineConfig())
 
 
-def run_displacement_profiles(ctx):
+def run_displacement_profiles(ctx: PipelineContext) -> StageGraph:
     """Return the product-dependent analysis graph."""
     from pipeline_engine.context import require_managed_runtime
     require_managed_runtime(ctx, "displacement_profiles")
@@ -441,7 +447,9 @@ def packed(value, ctx):
     return value
 
 
-def displacement_graph(config=None, *, options=()):
+def displacement_graph(
+    config: DisplacementMapPipelineConfig | None = None, *, options: Iterable[str] = (),
+) -> StageGraph:
     config = config or DisplacementMapPipelineConfig()
     names = ("artery", "vein") if config.mask_mode == "both" else (config.mask_mode,)
     return StageGraph((
@@ -458,7 +466,9 @@ def displacement_graph(config=None, *, options=()):
     ))
 
 
-def displacement_profiles_graph(*, options=(), retain_segment_maps=None):
+def displacement_profiles_graph(
+    *, options: Iterable[str] = (), retain_segment_maps: bool | None = None,
+) -> StageGraph:
     retain_maps = "segment_maps" in options if retain_segment_maps is None else retain_segment_maps
     nodes = [
         StageSpec("analysis", partial(analyze, retain_maps), requires=("registration",),

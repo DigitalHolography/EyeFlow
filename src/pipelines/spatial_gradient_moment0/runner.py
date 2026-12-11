@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from calculations.blood_flow_velocity.signal_analysis.waveform import (
@@ -9,7 +10,7 @@ from calculations.blood_flow_velocity.signal_analysis.waveform import (
 )
 from calculations.vessel_segments.measurement import SegmentMeasurementSettings
 from data_manager import InvocationResource
-from pipeline_engine import ProductSpec, StageGraph, StageSpec
+from pipeline_engine import PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 from pipelines.topology_core.runner import prepared_topologies
 from pipelines.velocity.runner import cardiac_cycle_indexes
@@ -67,7 +68,7 @@ def _lumen_figures(ctx):
                                   vessel_name=vessel, period_seconds=period)
 
 
-def spatial_gradient_graph(*, options=()):
+def spatial_gradient_graph(*, options: Iterable[str] = ()) -> StageGraph:
     return StageGraph((
         StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),)),
         StageSpec("profiles", _profiles, requires=("inputs",),
@@ -76,7 +77,7 @@ def spatial_gradient_graph(*, options=()):
     ))
 
 
-def run_spatial_gradient_moment0(ctx):
+def run_spatial_gradient_moment0(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "spatial_gradient_moment0")
     return spatial_gradient_graph(options=ctx.options_for("spatial_gradient_moment0"))
 

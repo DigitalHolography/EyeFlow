@@ -3,10 +3,19 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from dependency_utils import find_missing_dependencies
 from input_output.schema.output_payload import DatasetValue
+
+if TYPE_CHECKING:
+    from pipeline_engine.context import PipelineContext
+    from pipeline_engine.stage_graph import StageGraph
+
+_PipelineFunction = TypeVar(
+    "_PipelineFunction",
+    bound="Callable[[PipelineContext], StageGraph | ProcessResult | Mapping[str, Any] | None]",
+)
 
 # Metadata registry populated by coded pipeline modules when they are imported.
 PIPELINE_REGISTRY: dict[str, PipelineDescriptor] = {}
@@ -41,7 +50,7 @@ def registerPipeline(
     wait_for_artifacts: bool = False,
     execution_mode: str = "coordinator",
     native_parallelism: bool = False,
-    graph_factory: Callable | None = None,
+    graph_factory: Callable[..., StageGraph] | None = None,
     product_requires: Iterable | None = None,
 ):
     def decorator(cls):
@@ -111,21 +120,21 @@ def pipeline(
     wait_for_artifacts: bool = False,
     execution_mode: str = "coordinator",
     native_parallelism: bool = False,
-    graph_factory: Callable | None = None,
+    graph_factory: Callable[..., StageGraph] | None = None,
     product_requires: Iterable | None = None,
-):
+) -> Callable[[_PipelineFunction], _PipelineFunction]:
     """Register a function pipeline.
 
     The decorated function receives a PipelineContext. It can write outputs via
-    ctx.output.h5.write()/ctx.output.h5.write_many(), return a ProcessResult,
-    return a metrics dict, or return None after writing directly to the context.
+    ctx.output.h5.write()/ctx.output.h5.write_many(), return a StageGraph,
+    return a ProcessResult or metrics dict, or return None.
 
     auto_run_after schedules this companion whenever the named pipeline enters
     the plan. run_once keeps its execution shared even after a variant producer.
     wait_for_artifacts joins background exports before an artifact consumer runs.
     """
 
-    def decorator(func: Callable[[Any], ProcessResult | Mapping[str, Any] | None]):
+    def decorator(func: _PipelineFunction) -> _PipelineFunction:
         required = list(requires or [])
         missing = find_missing_dependencies(required)
         available = len(missing) == 0
@@ -270,7 +279,7 @@ class ProcessPipeline:
             self.name: str = module_name or self.__class__.__name__
         self.source_path = _source_path(self.__class__)
 
-    def run(self, ctx: Any) -> ProcessResult | Mapping[str, Any] | None:
+    def run(self, ctx: PipelineContext) -> StageGraph | ProcessResult | Mapping[str, Any] | None:
         raise NotImplementedError
 
 
@@ -280,7 +289,7 @@ class FunctionPipeline(ProcessPipeline):
         *,
         name: str,
         description: str,
-        func: Callable[[Any], ProcessResult | Mapping[str, Any] | None],
+        func: Callable[[PipelineContext], StageGraph | ProcessResult | Mapping[str, Any] | None],
         input_slot: str,
         requires: list[str],
         missing_deps: list[str],
@@ -313,7 +322,7 @@ class FunctionPipeline(ProcessPipeline):
         self.wait_for_artifacts = wait_for_artifacts
         self.source_path = _source_path(func)
 
-    def run(self, ctx: Any) -> ProcessResult | Mapping[str, Any] | None:
+    def run(self, ctx: PipelineContext) -> StageGraph | ProcessResult | Mapping[str, Any] | None:
         return self.func(ctx)
 
 
@@ -323,15 +332,15 @@ class PipelineSelection:
 
     names: tuple[str, ...]
     targets: tuple[str, ...]
-    options: Mapping
+    options: Mapping[str, Iterable[str]]
 
-    def options_for(self, pipeline):
+    def options_for(self, pipeline: str) -> frozenset[str]:
         return frozenset(self.options.get(pipeline, ()))
 
-    def pipeline_scheduled(self, pipeline):
+    def pipeline_scheduled(self, pipeline: str) -> bool:
         return pipeline in self.names
 
-    def pipeline_targeted(self, pipeline):
+    def pipeline_targeted(self, pipeline: str) -> bool:
         return pipeline in (self.targets or self.names)
 
 
@@ -362,18 +371,20 @@ class PipelineDescriptor:
     execution_mode: str = "coordinator"
     native_parallelism: bool = False
 
-    graph_factory: Callable | None = None
+    graph_factory: Callable[..., StageGraph] | None = None
     product_requires: tuple = ()
 
-    def build_graph(self, options=(), *, selection=None):
+    def build_graph(
+        self, options: Iterable[str] = (), *, selection: PipelineSelection | None = None,
+    ) -> StageGraph | None:
         if self.graph_factory is None:
             return None
-        kwargs = {"options": tuple(options)}
+        kwargs: dict[str, tuple[str, ...] | PipelineSelection] = {"options": tuple(options)}
         if selection is not None and "selection" in inspect.signature(self.graph_factory).parameters:
             kwargs["selection"] = selection
         return self.graph_factory(**kwargs)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.execution_mode not in {"coordinator", "process"}:
             raise ValueError(f"Unsupported pipeline execution mode: {self.execution_mode}")
 

@@ -1,28 +1,35 @@
 """Deterministic local DAG planning, independent of global pipeline planning."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from heapq import heappop, heappush
 from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pipeline_engine.stage_graph.model import StageGraph, StageSpec
 
 
 @dataclass(frozen=True, slots=True)
 class StagePlan:
-    order: tuple
-    stage_by_id: object
-    producer_by_product: object
-    required: object
-    optional: object
-    successful_stages: object
-    _parents: object
-    _children: object
+    order: tuple[str, ...]
+    stage_by_id: Mapping[str, StageSpec]
+    producer_by_product: Mapping[str, str | None]
+    required: Mapping[str, tuple[str, ...]]
+    optional: Mapping[str, tuple[str, ...]]
+    successful_stages: Mapping[str, tuple[str, ...]]
+    _parents: Mapping[str, tuple[str, ...]]
+    _children: Mapping[str, tuple[str, ...]]
 
-    def dependencies(self, stage_id):
+    def dependencies(self, stage_id: str) -> tuple[str, ...]:
         return self._parents[stage_id]
 
-    def dependents(self, stage_id):
+    def dependents(self, stage_id: str) -> tuple[str, ...]:
         return self._children[stage_id]
 
-    def ancestors(self, stage_id):
+    def ancestors(self, stage_id: str) -> tuple[str, ...]:
         found = set()
         pending = list(self.dependencies(stage_id))
         while pending:
@@ -34,8 +41,10 @@ class StagePlan:
 
 
 class StageGraphPlanner:
-    def plan(self, graph, *, external_products=()):
-        stages, producers, output_paths = {}, {name: None for name in external_products}, []
+    def plan(self, graph: StageGraph, *, external_products: Iterable[str] = ()) -> StagePlan:
+        stages: dict[str, StageSpec] = {}
+        producers: dict[str, str | None] = {name: None for name in external_products}
+        output_paths: list[str] = []
         for stage in graph.stages:
             if not isinstance(stage.id, str) or not stage.id.strip() or stage.id in stages:
                 raise ValueError(f"Duplicate or empty stage ID: {stage.id!r}")
@@ -59,7 +68,8 @@ class StageGraphPlanner:
                         raise ValueError("Product output specifications must be non-overlapping.")
                     output_paths.append(path)
                 producers[product.id] = stage.id
-        parents, children = {key: set() for key in stages}, {key: set() for key in stages}
+        parents: dict[str, set[str]] = {key: set() for key in stages}
+        children: dict[str, set[str]] = {key: set() for key in stages}
         for stage in stages.values():
             if set(stage.requires) & set(stage.optional_requires):
                 raise ValueError(f"Contradictory required/optional inputs: {stage.id}")
@@ -69,8 +79,9 @@ class StageGraphPlanner:
             for name in (*stage.requires, *stage.optional_requires):
                 if name not in producers:
                     raise ValueError(f"Stage {stage.id} has undeclared product {name!r}")
-                if producers[name] is not None:
-                    parents[stage.id].add(producers[name])
+                producer = producers[name]
+                if producer is not None:
+                    parents[stage.id].add(producer)
             for name in stage.after:
                 if name not in stages:
                     raise ValueError(f"Unknown stage-completion dependency: {name}")

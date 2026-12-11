@@ -1,13 +1,20 @@
 """Immutable executable stage definitions. No runtime collaborators live here."""
 
-from collections.abc import Callable, Mapping
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from data_manager.handles import FrozenMapping
 
+if TYPE_CHECKING:
+    from pipeline_engine.context import PipelineContext
+    from pipeline_engine.stage_graph.planner import StagePlan
 
-def _freeze(value):
+
+def _freeze(value: object) -> object:
     if isinstance(value, Mapping):
         return FrozenMapping({key: _freeze(item) for key, item in value.items()})
     if isinstance(value, (list, tuple)):
@@ -23,13 +30,13 @@ def _freeze(value):
 class ProductSpec:
     id: str
     path: str | None = None
-    attrs: Mapping = field(default_factory=dict)
+    attrs: Mapping[str, object] = field(default_factory=dict)
     pack: Callable | None = None
     validate: Callable | None = None
     optional: bool = False
     exposed: bool = False
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "attrs", _freeze(self.attrs or {}))
 
 
@@ -50,7 +57,7 @@ class InputUse:
     optional: bool = False
     when: str | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not isinstance(self.source, str) or not self.source.startswith(("hd.", "dv.")) or len(self.source) < 4:
             raise ValueError("Input source must be an hd.<field> or dv.<field> semantic key")
         object.__setattr__(self, "access", InputAccess(self.access))
@@ -61,7 +68,7 @@ class InputUse:
 @dataclass(frozen=True, slots=True)
 class StageSpec:
     id: str
-    run: Callable
+    run: Callable[[PipelineContext], object]
     requires: tuple[str, ...] = ()
     products: tuple[ProductSpec, ...] = ()
     optional_requires: tuple[str, ...] = ()
@@ -70,7 +77,7 @@ class StageSpec:
     wait_for_artifacts: bool = False
     inputs: tuple[InputUse, ...] = ()
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for key in ("requires", "products", "optional_requires", "after", "inputs"):
             object.__setattr__(self, key, tuple(getattr(self, key)))
 
@@ -80,10 +87,10 @@ class StageGraph:
     stages: tuple[StageSpec, ...]
     cleanup: Callable | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "stages", tuple(self.stages))
 
-    def plan(self, *, external_products=()):
+    def plan(self, *, external_products: Iterable[str] = ()) -> StagePlan:
         from pipeline_engine.stage_graph.planner import StageGraphPlanner
 
         return StageGraphPlanner().plan(self, external_products=external_products)

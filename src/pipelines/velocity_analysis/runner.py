@@ -1,5 +1,6 @@
 """Executable velocity analysis and its shared scientific input adapters."""
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
@@ -15,7 +16,8 @@ from calculations.blood_flow_velocity import (
 from calculations.topology import AnnulusGeometry
 from data_manager import InvocationResource
 from input_output import EyeFlowOutputPaths
-from pipeline_engine import InputAccess, InputUse, ProductSpec, StageGraph, StageSpec
+from pipeline_engine import InputAccess, InputUse, PipelineContext, ProductSpec, StageGraph, StageSpec
+from pipeline_engine.planning.base import PipelineSelection
 from pipeline_engine.context import require_managed_runtime
 from pipeline_engine.data.storage import segment_map_scratch_options
 from pipelines.topology_core.outputs import VesselNeighborhoods
@@ -58,7 +60,13 @@ _SEGMENT_OPTIONS = frozenset({
 })
 
 
-def velocity_analysis_graph(*, options=(), selection=None, segments_required=None, pulse_figures=True):
+def velocity_analysis_graph(
+    *,
+    options: Iterable[str] = (),
+    selection: PipelineSelection | PipelineContext | None = None,
+    segments_required: bool | None = None,
+    pulse_figures: bool = True,
+) -> StageGraph:
     if selection is not None:
         segments_required = _segments_required(selection)
         pulse_figures = _pulse_pngs_required(selection)
@@ -106,7 +114,7 @@ def velocity_analysis_graph(*, options=(), selection=None, segments_required=Non
     return StageGraph(tuple(stages))
 
 
-def run_velocity_analysis(ctx):
+def run_velocity_analysis(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "velocity_analysis")
     return velocity_analysis_graph(options=ctx.options_for("velocity_analysis"),
                                    selection=ctx)
@@ -271,7 +279,7 @@ def _optional_artifact_export(label):
         Logger.log_warning(f"Failed {label} export; calculated HDF5 results retained: {exc}")
 
 
-def _segments_required(ctx) -> bool:
+def _segments_required(ctx: PipelineContext | PipelineSelection) -> bool:
     """Return whether the canonical segment analysis must run."""
     from pipelines.blood_volume_rate.selection import (
         selected_blood_volume_rate_methods,
@@ -297,7 +305,7 @@ def _segments_required(ctx) -> bool:
     )
 
 
-def _pulse_pngs_required(ctx) -> bool:
+def _pulse_pngs_required(ctx: PipelineContext | PipelineSelection) -> bool:
     return ctx.pipeline_targeted("velocity_analysis") or ctx.pipeline_scheduled("pdf_report")
 
 

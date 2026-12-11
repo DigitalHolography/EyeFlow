@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from copy import copy
 from dataclasses import replace
 
@@ -20,7 +21,7 @@ from input_output.schema.eyeflow_output import (
     processing_path,
 )
 from input_output.writers.h5_output import PipelineH5Output
-from pipeline_engine import ExecutionVariant, ProductSpec, StageGraph, StageSpec
+from pipeline_engine import ExecutionVariant, PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.stage_graph import InputAccess, InputUse
 from pipeline_engine.context import require_managed_runtime
 from pipelines.vessel_inputs import load_vessel_topology_inputs
@@ -210,7 +211,7 @@ def _publish(ctx):
         ctx.state.set(key, value)
 
 
-def velocity_graph(*, options=()):
+def velocity_graph(*, options: Iterable[str] = ()) -> StageGraph:
     return StageGraph((
         StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),), inputs=(
             InputUse("hd.metadata", InputAccess.SMALL),
@@ -239,7 +240,7 @@ def velocity_graph(*, options=()):
     ))
 
 
-def run_velocity(ctx):
+def run_velocity(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "velocity")
     return velocity_graph(options=ctx.options_for("velocity"))
 

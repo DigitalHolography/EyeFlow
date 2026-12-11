@@ -1,10 +1,11 @@
 """Executable global, segment and quadrant waveform metrics."""
 
+from collections.abc import Iterable
 from functools import partial
 from dataclasses import replace
 
 from data_manager import InvocationResource
-from pipeline_engine import ProductSpec, StageGraph, StageSpec
+from pipeline_engine import PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 from pipelines.velocity_analysis import velocity_analysis
 
@@ -45,7 +46,7 @@ def _quadrants(ctx):
     ctx.state.set("waveform_shape_metric_outputs", {**ctx.state["waveform_shape_metric_outputs"], **outputs})
 
 
-def waveform_shape_graph(*, options=()):
+def waveform_shape_graph(*, options: Iterable[str] = ()) -> StageGraph:
     segments = bool({"segments", "quadrants"} & set(options))
     stages = [
         StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),)),
@@ -61,6 +62,6 @@ def waveform_shape_graph(*, options=()):
     return StageGraph(tuple(stages))
 
 
-def run_waveform_shape_metrics(ctx):
+def run_waveform_shape_metrics(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "waveform_shape_metrics")
     return waveform_shape_graph(options=ctx.options_for("waveform_shape_metrics"))
