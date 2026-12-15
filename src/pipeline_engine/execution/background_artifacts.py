@@ -301,14 +301,11 @@ class BackgroundArtifacts:
             for future in futures:
                 future.result()
 
-    def wait_for_stages(self, stages: tuple[str, ...], variant: str | None) -> tuple[str, ...]:
-        """Join artifact jobs from the requested producer stages and variant."""
+    def jobs_for_stages(self, stages: tuple[str, ...], variant: str | None) -> tuple[ArtifactJob, ...]:
+        """Find started jobs for the requested producer stages and variant."""
         scopes = {(stage, variant) for stage in stages}
         with self._lock:
-            jobs = tuple(job for job in self._jobs if job.future is not None and job.stage_scope in scopes)
-        for job in jobs:
-            job.future.result()
-        return tuple(job.label for job in jobs if job.status == "failed")
+            return tuple(job for job in self._jobs if job.future is not None and job.stage_scope in scopes)
 
     def _complete(self, job, rendered):
         try:

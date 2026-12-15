@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Generator, Mapping
+from concurrent.futures import Future
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from time import perf_counter
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ from pipeline_engine.context import (
 )
 from pipeline_engine.execution.errors import format_pipeline_exception
 from pipeline_engine.execution.protocol import InvocationOutcome, InvocationSettings
+from pipeline_engine.execution.suspension import StageWait, run_to_completion
 from pipeline_engine.planning.base import ExecutionVariant, PipelineDescriptor, ProcessResult
 from pipeline_engine.resources import current_resources
 
@@ -55,7 +57,7 @@ class PipelineInvocation:
     variables: dict[str, object]
     execution_variant: ExecutionVariant | None = None
     scope_variant_output: bool = False
-    product_inputs: Mapping[str, ProductHandle] = field(default_factory=dict)
+    product_inputs: Mapping[str, ProductHandle | Future[ProductHandle | None] | None] = field(default_factory=dict)
     on_product_commit: Callable[[str, str, ProductHandle], None] | None = None
     product_owner_id: str | None = None
 
@@ -69,6 +71,13 @@ def _run_pipeline_descriptor(
     pipeline_desc: PipelineDescriptor,
     invocation: PipelineInvocation,
 ) -> InvocationOutcome:
+    return run_to_completion(_pipeline_steps(pipeline_desc, invocation))
+
+
+def _pipeline_steps(
+    pipeline_desc: PipelineDescriptor,
+    invocation: PipelineInvocation,
+) -> Generator[StageWait, None, InvocationOutcome]:
     """Build the context, execute under checkpoint, and start accepted exports."""
 
     pipeline = pipeline_desc.instantiate()
@@ -90,15 +99,23 @@ def _run_pipeline_descriptor(
     try:
         # Artifact consumers may write intermediate images they need immediately.
         capture = None if pipeline_desc.wait_for_artifacts else ctx._capture_artifact_write
-        with (
-            managed_invocation(ctx),
-            _pipeline_checkpoint(
-                ctx.runtime.work_h5, ctx.state.raw, ctx.output.manager,
-                ctx._background_artifacts, owner=label,
-            ) as checkpoint,
-            capture_artifact_writes(capture),
-        ):
-            outcome = _execute_pipeline(pipeline_desc, pipeline, ctx, checkpoint)
+
+        def commit_outer(paths=()):
+            checkpoint.commit(paths)
+
+        steps = _execute_pipeline(pipeline_desc, pipeline, ctx, commit_outer)
+        with managed_invocation(ctx), capture_artifact_writes(capture), closing(steps):
+            while True:
+                with _pipeline_checkpoint(ctx.runtime.work_h5, ctx.state.raw, ctx.output.manager,
+                                          ctx._background_artifacts, owner=label) as checkpoint:
+                    try:
+                        waiting = next(steps)
+                    except StopIteration as finished:
+                        outcome = finished.value
+                        break
+                # The next turn snapshots current state, including work accepted
+                # by other invocations while this one was parked.
+                yield waiting
     except Exception as exc:
         ctx._cancel_artifacts()
         Logger.log_error(f"{pipeline.name}: {exc}")
@@ -170,8 +187,8 @@ def _execute_pipeline(
     pipeline_desc: PipelineDescriptor,
     pipeline: ProcessPipeline,
     ctx: PipelineContext,
-    checkpoint,
-) -> InvocationOutcome:
+    commit_outer,
+) -> Generator[StageWait, None, InvocationOutcome]:
     """Calculate and persist a descriptor within its output checkpoint."""
     pipeline_name = ctx.runtime.pipeline_name
     variant_name = ctx.execution_variant.name if ctx.execution_variant is not None else "shared"
@@ -189,7 +206,7 @@ def _execute_pipeline(
     from pipeline_engine.stage_graph.executor import StageGraphExecutor
 
     if isinstance(result, StageGraph):
-        outcome = StageGraphExecutor(result, ctx, checkpoint, _pipeline_checkpoint).run()
+        outcome = yield from StageGraphExecutor(result, ctx, commit_outer, _pipeline_checkpoint).steps()
         result = None
     else:
         outcome = InvocationOutcome(pipeline_name)

@@ -76,9 +76,10 @@ class StageSpec:
     artifact: bool = False
     wait_for_artifacts: bool = False
     inputs: tuple[InputUse, ...] = ()
+    artifact_stages: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        for key in ("requires", "products", "optional_requires", "after", "inputs"):
+        for key in ("requires", "products", "optional_requires", "after", "inputs", "artifact_stages"):
             object.__setattr__(self, key, tuple(getattr(self, key)))
 
 

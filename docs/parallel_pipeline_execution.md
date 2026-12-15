@@ -46,7 +46,9 @@ and scratch usage before tuning them.
 
 The Moments report joins the branch, pulse, and blood-volume-rate figures it
 reads. Per-segment cross-section images and BandRatio figures can finish
-independently. Acquisition completion joins all exports.
+independently. A coordinator graph can park between stages while waiting for
+an exposed product or artifact, leaving the coordinator free to run other
+ready work. Acquisition completion joins all exports.
 The coordinator writes the accepted HDF5 locally, copies to a destination-side
 staging file, and renames it to the final path. Incomplete runs can publish
 accepted products with failure status. Analysis of the next input may overlap

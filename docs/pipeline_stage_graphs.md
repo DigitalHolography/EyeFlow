@@ -19,6 +19,7 @@ graph stages must not bypass handoff for HDF5 writes.
 | `requires` | Product must have been handed off |
 | `optional_requires` | Wait for the producer, then read with `ctx.dag.get` if available |
 | `after` | Named stage must finish successfully |
+| `artifact_stages` | Wait for exports from named `pipeline/stage` pairs in the same variant. Declare those producer pipelines as whole-pipeline prerequisites. |
 | `ProductSpec(optional=True)` | Producer may omit the product |
 | `ProductSpec(exposed=True)` | Product may cross a pipeline/process boundary |
 | `ctx.dag.skip(reason)` | Expected missing input, recorded without a failure |
@@ -51,15 +52,17 @@ product and apply it to their own velocity signals. [Velocity core graph](../src
 
 `artifact=True` stages become eligible as soon as their declared products are
 ready. Shared figure writers snapshot figures and render them through the
-background artifact pool. `wait_for_artifacts=True` creates a barrier for a
-consumer such as the report pipeline. Output writers register artifact
+background artifact pool. A stage-level `wait_for_artifacts=True` joins exports
+from that stage's ancestors. Output writers register artifact
 ownership so rollback removes only files owned by the failing invocation.
 
 To share a stage product with another pipeline, expose its `ProductSpec` and
-declare a `ProductRequirement` in the consumer. Each velocity workflow has its
-own context, product store, status, HDF5 root, and artifact namespace after
-fan-out. Graph handles remain invocation-local, and compute threads return
-results to the owning pipeline thread before handoff.
+declare a `ProductRequirement` in the consumer. A coordinator graph can start
+with an unresolved product from another pipeline. Only stages that declare it
+wait. When no stage can advance, the coordinator closes the active checkpoint
+and runs other eligible invocations until a product or export arrives. Stage
+callbacks run to completion on the owning thread. Each velocity workflow keeps
+its own context, product store, status, HDF5 root, and artifact namespace.
 
 See `src/pipeline_engine/stage_graph/`,
 `src/pipeline_engine/product_exchange/`, and `test/test_pipeline_graphs.py` for

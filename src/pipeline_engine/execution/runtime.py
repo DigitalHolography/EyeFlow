@@ -2,7 +2,7 @@
 
 import json
 import multiprocessing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -27,7 +27,7 @@ from pipeline_engine.execution.background_artifacts import BackgroundArtifacts
 from pipeline_engine.context import PipelineInputs
 from pipeline_engine.planning.dag import PipelineDAG
 from pipeline_engine.execution.invocation import (
-    InvocationEnvironment, PipelineInvocation, _run_pipeline_descriptor,
+    InvocationEnvironment, PipelineInvocation, _pipeline_steps,
 )
 from pipeline_engine.data.storage import ProductStorage
 from pipeline_engine.output.output_model import OutputModel
@@ -37,6 +37,7 @@ from pipeline_engine.execution.scheduler import CoordinatorScheduler
 from pipeline_engine.execution.dependencies import DependencyAvailability, dependency_availability
 from pipeline_engine.execution.process_executor import ProcessExecutor
 from pipeline_engine.execution.protocol import InvocationSettings
+from pipeline_engine.execution.suspension import StageWait
 from pipeline_engine.stage_graph.model import StageGraph
 from pipeline_engine.output.completion import AcquisitionCompletion
 from pipeline_engine.product_exchange import PipelineInvocationId, ProductId, ProductExchangeRegistry
@@ -363,6 +364,7 @@ def _create_scheduler(
         statuses=status.shared_status, failures=status.pipeline_failures, skips=status.pipeline_skips,
         on_start=on_pipeline_start, on_success=on_pipeline_success, on_progress=on_progress,
         registry=plan.registry, on_input_eligibility=sources.service.update_prefetch,
+        on_resume=sources.service.activate, variant_dependents=plan.variant_dependents,
     )
 
 
@@ -373,7 +375,8 @@ def _execute_coordinator_pipelines(
     """Dispatch ready coordinator jobs, checkpoint outcomes, and notify progress."""
     work_h5 = shared_invocation.environment.work_h5
     executor = scheduler.executor
-    for pipeline_index, descriptor in scheduler.coordinator_jobs():
+
+    def invoke(pipeline_index: int, descriptor: PipelineDescriptor) -> Generator[StageWait, None, None]:
         # Only consumers of artifacts wait; ordinary calculations keep running.
         completion.collect_artifacts(wait=descriptor.wait_for_artifacts)
         if descriptor.wait_for_artifacts:
@@ -384,7 +387,9 @@ def _execute_coordinator_pipelines(
         is_variant_dependent = descriptor.name in plan.variant_dependents
         invocation = replace(
             shared_invocation,
-            product_inputs={} if is_variant_dependent else executor.product_inputs(descriptor),
+            product_inputs={} if is_variant_dependent else executor.product_inputs(
+                descriptor, deferred=descriptor.graph_factory is not None,
+            ),
             on_product_commit=partial(
                 executor.acceptance.accept_local, executor.invocation_id(descriptor),
             ),
@@ -393,11 +398,11 @@ def _execute_coordinator_pipelines(
             descriptor.name, pipeline_options=scheduler.options, include_products=False,
         )
         if is_variant_dependent and status.execution_variants:
-            succeeded = _run_variant_pipeline(
+            succeeded = yield from _run_variant_pipeline(
                 descriptor, dependencies, invocation, status, executor,
             )
         else:
-            succeeded = _run_shared_pipeline(
+            succeeded = yield from _run_shared_pipeline(
                 descriptor, dependencies, invocation, plan, status, executor,
             )
         completion.collect_artifacts()
@@ -413,10 +418,12 @@ def _execute_coordinator_pipelines(
         if on_progress is not None:
             on_progress()
 
+    scheduler.run_coordinator(invoke)
+
 
 def _run_variant_pipeline(
     descriptor, dependencies, invocation: PipelineInvocation, status, executor,
-) -> bool:
+) -> Generator[StageWait, None, bool]:
     """Run a consumer independently in each published execution variant."""
     if descriptor.produces_execution_variants:
         raise RuntimeError("Nested execution-variant producers are not supported.")
@@ -449,13 +456,13 @@ def _run_variant_pipeline(
             output_manager=invocation.output_manager.for_artifact_namespace(
                 variant.artifact_namespace, suffix=variant.artifact_suffix,
             ),
-            product_inputs=executor.product_inputs(descriptor, variant.name),
+            product_inputs=executor.product_inputs(descriptor, variant.name, deferred=descriptor.graph_factory is not None),
             on_product_commit=partial(
                 executor.acceptance.accept_local, executor.invocation_id(descriptor, variant.name),
             ),
         )
         try:
-            outcome = _run_pipeline_descriptor(descriptor, branch_invocation)
+            outcome = yield from _pipeline_steps(descriptor, branch_invocation)
         except Exception as exc:
             Logger.log_warning(f"Failed {label}; continuing safe pipelines: {exc}")
             statuses[descriptor.name] = "failed"
@@ -474,7 +481,7 @@ def _run_variant_pipeline(
 
 def _run_shared_pipeline(
     descriptor, dependencies, invocation: PipelineInvocation, plan, status, executor,
-) -> bool:
+) -> Generator[StageWait, None, bool]:
     """Run one shared invocation and register any newly published variants."""
     name = descriptor.name
     if status.execution_variants and not descriptor.run_once:
@@ -498,7 +505,7 @@ def _run_shared_pipeline(
         Logger.log_warning(f"Skipping {name}: {status.pipeline_skips[name]}")
     else:
         try:
-            outcome = _run_pipeline_descriptor(descriptor, invocation)
+            outcome = yield from _pipeline_steps(descriptor, invocation)
         except Exception as exc:
             status.shared_status[name] = "failed"
             status.pipeline_failures[name] = str(exc)

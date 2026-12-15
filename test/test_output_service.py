@@ -392,7 +392,7 @@ def test_nonexposed_stage_serializes_before_later_failure_in_same_invocation(tmp
         graph=StageGraph((StageSpec('produce',produce,products=(ProductSpec('value','Scientific/value',{'unit':'Hz'}),)),))
         with pytest.raises(RuntimeError,match='later failed'),managed_invocation(context):
             with _pipeline_checkpoint(model,context.state.raw,manager,owner='science') as checkpoint:
-                StageGraphExecutor(graph,context,checkpoint,_pipeline_checkpoint).run()
+                StageGraphExecutor(graph, context, checkpoint.commit, _pipeline_checkpoint).run()
         with h5py.File(service.finish()) as physical:
             np.testing.assert_array_equal(physical['Scientific/value'][:],[7.,-0.,np.nan])
 

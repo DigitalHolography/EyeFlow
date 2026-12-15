@@ -17,7 +17,7 @@ from pipelines import load_pipeline_catalog
 from pipelines.pdf_report.artifacts import export_moments_report_figures
 from pipelines.pdf_report.data import ReportData, extract_report_data
 from pipelines.pdf_report.pages import build_velocity_bvr_pages
-from pipelines.pdf_report.runner import _html_report, _pdf_report, pdf_report_graph
+from pipelines.pdf_report.runner import REPORT_ARTIFACT_STAGES, _html_report, _pdf_report, pdf_report_graph
 from plotting.headless import close_figure
 
 
@@ -38,6 +38,7 @@ def test_report_graph_keeps_pdf_html_and_figure_exports_independent() -> None:
     assert [stage.id for stage in graph.stages] == ["data", "report_artifacts", "figures", "pdf", "html"]
     assert all(stage.artifact for stage in graph.stages[2:])
     assert all(stage.requires == ("report_data",) for stage in graph.stages[1:])
+    assert graph.stages[1].artifact_stages == REPORT_ARTIFACT_STAGES
     assert [stage.after for stage in graph.stages[2:]] == [(), ("report_artifacts",), ("report_artifacts",)]
 
 

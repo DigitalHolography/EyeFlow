@@ -82,15 +82,21 @@ def test_coordinator_dependency_dispatch_uses_the_prefetch_availability_policy(m
     from pipeline_engine.execution import runtime
     from pipeline_engine.execution.invocation import InvocationEnvironment, PipelineInvocation
     from pipeline_engine.execution.protocol import InvocationOutcome
+    from pipeline_engine.execution.suspension import run_to_completion
 
     calls = []
-    monkeypatch.setattr(runtime, "_run_pipeline_descriptor", lambda pipeline, invocation:
-                        calls.append(pipeline.name) or InvocationOutcome(pipeline.name))
+
+    def run_pipeline(pipeline, invocation):
+        calls.append(pipeline.name)
+        yield from ()
+        return InvocationOutcome(pipeline.name)
+
+    monkeypatch.setattr(runtime, "_pipeline_steps", run_pipeline)
     pipeline = descriptor("consumer", lambda ctx: None, ("producer",), run_once=True)
     status = runtime._ExecutionStatus(shared_status={"producer": producer_status})
     executor = SimpleNamespace(
         invocation_id=lambda pipeline, *args: pipeline.name,
-        product_inputs=lambda *args: {},
+        product_inputs=lambda *args, **kwargs: {},
         acceptance=SimpleNamespace(accept_local=lambda *args: None, finalize=lambda *args: None),
     )
     invocation = PipelineInvocation(
@@ -106,18 +112,18 @@ def test_coordinator_dependency_dispatch_uses_the_prefetch_availability_policy(m
         # A branch failure overrides a successful shared ancestor.
         status.shared_status["producer"] = "succeeded"
         status.branch_status["moments"] = {"producer": producer_status}
-        succeeded = runtime._run_variant_pipeline(
+        succeeded = run_to_completion(runtime._run_variant_pipeline(
             pipeline, ("producer",), invocation, status, executor,
-        )
+        ))
         if succeeded:
             invocation.output_manager.for_artifact_namespace.assert_called_once_with(
                 "moments", suffix="moments",
             )
         outcomes = status.branch_status["moments"]
     else:
-        succeeded = runtime._run_shared_pipeline(
+        succeeded = run_to_completion(runtime._run_shared_pipeline(
             pipeline, ("producer",), invocation, None, status, executor,
-        )
+        ))
         outcomes = status.shared_status
     assert succeeded == (producer_status == "succeeded")
     assert calls == (["consumer"] if succeeded else [])

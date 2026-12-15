@@ -242,16 +242,6 @@ class PipelineContext:
     def can_defer_artifacts(self) -> bool:
         return self._background_artifacts is not None and self.output.available
 
-    def wait_for_artifact_stages(self, stages: tuple[str, ...]) -> tuple[str, ...]:
-        """Wait for the current variant's selected producer stages, returning failed jobs."""
-        if self._background_artifacts is None:
-            return ()
-        from pipeline_engine.resources import suspend_compute
-
-        variant = self.execution_variant.name if self.execution_variant is not None else None
-        with suspend_compute():
-            return self._background_artifacts.wait_for_stages(stages, variant)
-
     def defer_artifacts(self, name, exporter, snapshotter, **kwargs) -> None:
         """Snapshot now; render in a separate process after this pipeline commits.
 
