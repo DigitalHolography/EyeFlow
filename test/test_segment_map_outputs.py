@@ -197,11 +197,11 @@ class SegmentMapOutputTests(unittest.TestCase):
             schema.vein_segments.velocity_map_per_segment,
         )
         self.assertEqual(
-            "Segmentation/Artery/Segments",
+            "ImageFeatures/Artery/Segments",
             schema.artery_segments.segments,
         )
         self.assertEqual(
-            "Segmentation/Vein/Segments",
+            "ImageFeatures/Vein/Segments",
             schema.vein_segments.segments,
         )
 

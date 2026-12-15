@@ -15,6 +15,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from app_settings import UserSettings
 from input_output.schema import DopplerViewSource, HolodopplerSource
 from pipeline_engine.context import RawH5SourceReader
 from pipelines.velocity_analysis.sources import (
@@ -151,13 +152,15 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
             np.ones((3, 2, 4), dtype=np.float32),
         )
 
-    def test_profile_settings_use_optic_disc_height_with_legacy_dv_config(self) -> None:
+    def test_profile_settings_prefer_hd_pitch_with_optic_disc_fallback(self) -> None:
         artery = np.zeros((2, 4), dtype=bool)
         vein = ~artery
-        for hd_pitch, use_mask in (
-            ([20e-6, 20e-6], False),
-            (None, False),
-            ([20e-6, 21e-6], True),
+        for hd_pitch, use_mask, pitch_source in (
+            ([20e-6, 20e-6], False, "hd"),
+            (None, False, "hd"),
+            (None, True, "hd"),
+            ([20e-6, 20e-6], False, "optic_disc"),
+            ([20e-6, 21e-6], True, "optic_disc"),
         ):
             with self.subTest(hd_pitch=hd_pitch, use_mask=use_mask), self._source_pair() as (
                 hd_source, dv_source,
@@ -170,14 +173,18 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
                         del disc["height"]
                         disc["mask"][:, :1] = True
 
-                source_data = self._load_sources(
-                    hd_source, dv_source,
-                    dv_config={"VelocityEstimation": {"LocalBackgroundDist": "legacy"}},
-                )
+                with UserSettings(values={"pixel_pitch_source": pitch_source}).activate():
+                    source_data = self._load_sources(
+                        hd_source, dv_source,
+                        dv_config={"VelocityEstimation": {"LocalBackgroundDist": "legacy"}},
+                    )
 
                 cross_section = source_data.profile_settings
                 expected_height_pixels = 2 if use_mask else 4
-                expected_pitch_mm = 1.921 / expected_height_pixels
+                expected_pitch_mm = (
+                    hd_pitch[0] * 1e3 if hd_pitch and pitch_source == "hd"
+                    else 1.921 / expected_height_pixels
+                )
                 self.assertAlmostEqual(expected_pitch_mm, cross_section.pixel_size_mm)
                 np.testing.assert_allclose(
                     source_data.source.pixel_pitch.xy_m,

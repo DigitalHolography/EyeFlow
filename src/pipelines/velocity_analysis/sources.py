@@ -13,10 +13,7 @@ from input_output.schema import (
     RetinalSourceData,
 )
 from pipelines.vessel_inputs import load_retinal_source_data
-from velocity_calibration import (
-    DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
-    physical_velocity_provenance,
-)
+from velocity_calibration import physical_velocity_provenance
 
 from .constants import (
     CROSS_SECTION_SUBMASK_SIZE_PERCENTILE_KEPT,
@@ -47,9 +44,6 @@ class VelocityAnalysisSources:
     hd: HolodopplerSource
     dv: DopplerViewSource
     velocity_estimation_method: str = "doppler_moments"
-    band_ratio_frequency_scale_hz: float = (
-        DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
-    )
 
     @classmethod
     def from_context(cls, ctx: PipelineContext) -> VelocityAnalysisSources:
@@ -58,7 +52,6 @@ class VelocityAnalysisSources:
             hd=ctx.inputs.hd.as_holodoppler(),
             dv=ctx.inputs.dv.as_dopplerview(),
             velocity_estimation_method=ctx.velocity_estimation_method,
-            band_ratio_frequency_scale_hz=ctx.settings.band_ratio_frequency_scale_hz,
         )
 
     def load(self, source: RetinalSourceData | None = None) -> VelocityAnalysisSourceData:
@@ -68,7 +61,6 @@ class VelocityAnalysisSources:
                 self.dv,
                 velocity_estimation_method=self.velocity_estimation_method,
                 include_spectrograms=False,
-                band_ratio_frequency_scale_hz=self.band_ratio_frequency_scale_hz,
             )
         elif source.velocity_estimation_method != self.velocity_estimation_method:
             raise ValueError("Cached retinal source uses a different velocity method.")
@@ -96,8 +88,8 @@ def load_velocity_analysis_source_data(ctx: PipelineContext) -> VelocityAnalysis
 
 
 def _source_provenance(
-    hd,
-    dv,
+    hd: HolodopplerSource,
+    dv: DopplerViewSource,
     source: RetinalSourceData,
 ) -> dict[str, object]:
     segmentation = source.segmentation
@@ -132,9 +124,6 @@ def _source_provenance(
         "mask_axes": list(MASK_AXES),
         **physical_velocity_provenance(
             velocity_estimation_method=source.velocity_estimation_method,
-            band_ratio_frequency_scale_hz=(
-                source.band_ratio_frequency_scale_hz
-            ),
         ),
         **source_attrs,
     }

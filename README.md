@@ -121,7 +121,7 @@ Velocity runs attempt the methods selected in settings (both by default):
 
 Cardiac cycles are detected independently after each estimate, from physical
 background-corrected velocity in `mm/s`. Each workflow uses its own timing
-and shared `/Segmentation` geometry. Selected downstream products are
+and shared `/ImageFeatures` geometry. Selected downstream products are
 recalculated for each successful method. Velocity-derived image and video
 artifacts use separate `moments/` and `bandratio/` folders; reports follow
 their own pipeline-specific paths.

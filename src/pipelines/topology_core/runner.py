@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from app_settings import UserSettings
 from calculations.topology import capillary_analysis_zones
 from calculations.topology.capillary import (
     GAPS_CUTOFF_DIAMETER_WIDTH_FRACTION,
@@ -99,7 +100,7 @@ def _sampling(ctx):
     )
     ring_settings = segmentation.optic_disc.annulus_geometry(
         tuple(int(size) for size in topology_reference.shape[-2:]),
-        number_of_radii_in_half_diagonal=ctx.settings.number_of_radii_in_half_diagonal,
+        number_of_radii_in_half_diagonal=UserSettings.current().number_of_radii_in_half_diagonal,
     )
     prepared = prepare_sampling_plans(
         {

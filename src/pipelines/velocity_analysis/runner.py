@@ -8,6 +8,7 @@ from time import perf_counter
 
 import numpy as np
 
+from app_settings import UserSettings
 from calculations.blood_flow_velocity import (
     PerBeatAnalysisInput,
     PerBeatAnalysisResult,
@@ -124,15 +125,14 @@ def _inputs(ctx):
     ctx.require_inputs("hd", "dv")
     retinal = velocity(ctx)
     source = load_velocity_analysis_source_data(ctx)
-    harmonic_count = ctx.settings.band_limited_harmonics
-    attrs = _context_attrs(source, retinal, harmonic_count, "eyeflow_velocity_analysis",
+    attrs = _context_attrs(source, retinal, "eyeflow_velocity_analysis",
                            prepared_topologies(ctx)["artery"].native.ring_settings,
                            retinal.cardiac_cycle_source)
-    ctx.dag.handoff("inputs", (retinal, InvocationResource(source), harmonic_count, attrs))
+    ctx.dag.handoff("inputs", (retinal, InvocationResource(source), attrs))
 
 
 def _segments(ctx):
-    retinal, source, _, _ = ctx.dag.require("inputs")
+    retinal, source, _ = ctx.dag.require("inputs")
     artery, vein = _build_segments(ctx, retinal, source, segments_required=True)
     dt = float(source.source.timing.dt_seconds)
     segments = tuple(replace(value, filtered_signal=lowpass_velocity_signals(
@@ -142,10 +142,11 @@ def _segments(ctx):
 
 
 def _per_beat(has_segments, ctx):
-    retinal, source, harmonics, attrs = ctx.dag.require("inputs")
+    retinal, source, attrs = ctx.dag.require("inputs")
     artery, vein = ctx.dag.require("segments") if has_segments else (None, None)
     with _logged_stage("shared per-beat velocity analysis"):
-        result = _run_velocity_per_beat_analysis(retinal, source, artery, vein, harmonic_count=harmonics)
+        result = _run_velocity_per_beat_analysis(retinal, source, artery, vein)
+    attrs = {**attrs, "band_limited_harmonics": int(result.band_limited_harmonics)}
     analysis = VelocityAnalysis(retinal, InvocationResource(source), artery, vein, result, attrs)
     accepted = ctx.dag.handoff("analysis", analysis)
     ctx.state.set(VELOCITY_ANALYSIS_STATE, accepted)
@@ -216,7 +217,7 @@ def _quadrants(ctx):
 def _segment_figures(ctx):
     if not ctx.output.available:
         return
-    _, source, _, _ = ctx.dag.require("inputs")
+    _, source, _ = ctx.dag.require("inputs")
     for name, segments in zip(("artery", "vein"), ctx.dag.require("segments")):
         if segments is None:
             continue
@@ -345,8 +346,6 @@ def _run_velocity_per_beat_analysis(
     source_data: VelocityAnalysisSourceData,
     artery_segments: VelocitySegmentResult | None,
     vein_segments: VelocitySegmentResult | None,
-    *,
-    harmonic_count: int,
 ) -> PerBeatAnalysisResult:
     timing = source_data.source.timing
     arterial_velocity_signal, venous_velocity_signal = _raw_velocity_signals_for_per_beat(retinal)
@@ -360,7 +359,7 @@ def _run_velocity_per_beat_analysis(
                 retinal.cycle_boundary_indexes,
                 dtype=np.int32,
             ),
-            band_limited_harmonics=harmonic_count,
+            band_limited_harmonics=UserSettings.current().band_limited_harmonics,
             cardiac_cycle=retinal.cardiac_cycle.spectral,
             dt_seconds=timing.dt_seconds,
             arterial_velocity_segments=artery_segment_signal,
@@ -556,7 +555,6 @@ def _logged_stage(label: str):
 def _context_attrs(
     source_data: VelocityAnalysisSourceData,
     velocity: RetinalVelocity,
-    harmonic_count: int,
     analysis_source: str,
     ring_settings: AnnulusGeometry,
     cardiac_cycle_detection_source: str,
@@ -594,7 +592,6 @@ def _context_attrs(
         "venous_velocity_signal_path": (analysis_paths.retinal_vein_velocity_signal),
         "systolic_peak_indexes_path": analysis_paths.beat_indices,
         "cycle_duration_seconds_path": (output_paths.cardiac_cycle.systolic_cycle_duration_seconds),
-        "band_limited_harmonics": int(harmonic_count),
         "filter_velocity_signals": True,
         "velocity_signal_lowpass_hz": float(DEFAULT_VELOCITY_SIGNAL_LOWPASS_HZ),
         "cardiac_cycle_detection_source": cardiac_cycle_detection_source,

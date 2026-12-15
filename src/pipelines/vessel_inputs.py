@@ -14,7 +14,6 @@ from input_output.readers.canonical import (
     load_retinal_source_data as _read_retinal_source_data,
 )
 from retinal_source_data import RetinalSourceData
-from velocity_calibration import DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
 
 if TYPE_CHECKING:
     from input_output.schema import DopplerViewSource, HolodopplerSource
@@ -27,7 +26,6 @@ def load_retinal_source_data(
     *,
     velocity_estimation_method: str = "doppler_moments",
     include_spectrograms: bool = True,
-    band_ratio_frequency_scale_hz: float = DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
 ) -> RetinalSourceData:
     """Apply the analysis policy for an unavailable optic-disc measurement."""
     source = _read_retinal_source_data(
@@ -35,7 +33,6 @@ def load_retinal_source_data(
         dv,
         velocity_estimation_method=velocity_estimation_method,
         include_spectrograms=include_spectrograms,
-        band_ratio_frequency_scale_hz=band_ratio_frequency_scale_hz,
     )
     segmentation = source.segmentation
     if not segmentation.optic_disc.is_fallback:
@@ -61,21 +58,20 @@ def load_vessel_topology_inputs(ctx: PipelineContext) -> RetinalSourceData:
     hd = ctx.inputs.hd.as_holodoppler()
     dv = ctx.inputs.dv.as_dopplerview()
     method = getattr(ctx, "velocity_estimation_method", None)
-    scale = ctx.settings.band_ratio_frequency_scale_hz
     if method is None:
         failures = {}
         for candidate in ("doppler_moments", "frequency_bands"):
             try:
                 return load_retinal_source_data(
                     hd, dv, velocity_estimation_method=candidate,
-                    include_spectrograms=False, band_ratio_frequency_scale_hz=scale,
+                    include_spectrograms=False,
                 )
             except (KeyError, ValueError, TypeError) as exc:
                 failures[candidate] = str(exc)
         raise ValueError(f"No usable retinal source for shared topology: {failures}")
     return load_retinal_source_data(
         hd, dv, velocity_estimation_method=validate_velocity_estimation_method(method),
-        include_spectrograms=False, band_ratio_frequency_scale_hz=scale,
+        include_spectrograms=False,
     )
 
 

@@ -91,7 +91,6 @@ def _estimates(ctx):
             estimates[method] = estimate_retinal_velocity(
                 image_maps=source.image_maps,
                 velocity_estimation_method=method,
-                band_ratio_frequency_scale_hz=source.band_ratio_frequency_scale_hz,
                 artery_mask=vessels.artery,
                 vein_mask=vessels.vein,
                 background_mask=vessels.velocity_background,
@@ -136,7 +135,6 @@ def _cycles(ctx):
             provenance = {
                 **physical_velocity_provenance(
                     velocity_estimation_method=method,
-                    band_ratio_frequency_scale_hz=source.band_ratio_frequency_scale_hz,
                 ),
                 **velocity_data.provenance,
                 "cardiac_cycle_detection_method": "doppler_moments",

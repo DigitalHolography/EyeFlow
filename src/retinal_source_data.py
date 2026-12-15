@@ -9,7 +9,6 @@ import numpy as np
 
 from calculations.topology import OpticDisc
 from calculations.topology.optic_disc import DEFAULT_OPTIC_DISC_DIAMETER_MM
-from velocity_calibration import DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
 
 
 @dataclass(frozen=True)
@@ -149,6 +148,3 @@ class RetinalSourceData:
     pixel_pitch: PixelPitch
     doppler_view: DopplerViewMetadata
     velocity_estimation_method: str = "doppler_moments"
-    band_ratio_frequency_scale_hz: float = (
-        DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
-    )

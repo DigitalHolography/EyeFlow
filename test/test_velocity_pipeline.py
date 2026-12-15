@@ -172,10 +172,10 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
     )
     with h5py.File(output_path) as output:
         for vessel, vessel_mask in (("Artery", artery), ("Vein", vein)):
-            inner_keys = [key for key in output[f"/Segmentation/{vessel}"] if key.startswith("Inner_bkg")]
+            inner_keys = [key for key in output[f"/ImageFeatures/{vessel}"] if key.startswith("Inner_bkg")]
             assert inner_keys == (["Inner_bkg"] if has_bands and not invalid_bands else [])
             for name, available, radius, method, root, frequency in background_products:
-                path = f"/Segmentation/{vessel}/{name}"
+                path = f"/ImageFeatures/{vessel}/{name}"
                 if not available:
                     assert path not in output
                     continue
@@ -317,7 +317,13 @@ def test_velocity_logs_empty_dopplerview_masks_and_skips_paired_plots(
             assert np.isnan(vein_signal).all()
 
 
-def test_band_ratio_publishes_signed_rms_velocity_products(tmp_path, inline_output_service, monkeypatch):
+@pytest.mark.parametrize(
+    ("pitch_source", "mode", "coefficient"),
+    [("optic_disc", "default", 8.0), ("hd", "experimental", 2.0 / 0.76)],
+)
+def test_band_ratio_publishes_signed_rms_velocity_products(
+    tmp_path, inline_output_service, monkeypatch, pitch_source, mode, coefficient,
+):
     hd_path = tmp_path / "HD.h5"
     dv_path = tmp_path / "DV.h5"
     vessel = np.zeros((64, 64), dtype=bool)
@@ -366,7 +372,12 @@ def test_band_ratio_publishes_signed_rms_velocity_products(tmp_path, inline_outp
         },
         holodoppler_h5=hd_path,
         dopplerview_h5=dv_path,
-        settings=UserSettings(values={"velocity_estimation_method": "bandratio", "band_limited_harmonics": 3}),
+        settings=UserSettings(values={
+            "velocity_estimation_method": "bandratio",
+            "band_limited_harmonics": 3,
+            "pixel_pitch_source": pitch_source,
+            "velocity_conversion_mode": mode,
+        }),
     )
     schema = EyeFlowOutputPaths.active()
     band_root = "ProcessingBandRatio"
@@ -374,6 +385,16 @@ def test_band_ratio_publishes_signed_rms_velocity_products(tmp_path, inline_outp
         vessel.shape, (30, 32), estimation.SECTION_INNER_RADIUS_FRAC, estimation.SECTION_OUTER_RADIUS_FRAC,
     )
     with h5py.File(path) as output:
+        camera_pitch = output["Meta/PixelPitchCamera_m"]
+        np.testing.assert_allclose(camera_pitch[:], [20e-6, 20e-6])
+        assert camera_pitch.attrs["unit"] == "m"
+        used_pitch = output["ImageFeatures/PixelPitchImage_m"]
+        expected_pitch = 1.921e-3 / 9 if pitch_source == "optic_disc" else 20e-6
+        assert used_pitch[()] == pytest.approx(expected_pitch)
+        assert "Meta/PixelPitch_m" not in output
+        assert "Segmentation" not in output
+        assert output[band_root].attrs["velocity_conversion_mode"] == mode
+        assert output[band_root].attrs["velocity_conversion_coefficient"] == coefficient
         boundaries = output[processing_path(
             schema.cardiac_cycle.systolic_peak_frame_indices, band_root,
         )][:]
@@ -385,12 +406,11 @@ def test_band_ratio_publishes_signed_rms_velocity_products(tmp_path, inline_outp
             corrected_fraction = np.mean(ndi.distance_transform_edt(mask)[mask & section] > 2)
             positive_hz, negative_hz = frequencies
             delta_hz = (np.sqrt(positive_hz**2 - 2**2), -np.sqrt(2**2 - negative_hz**2))
-            expected = estimation._doppler_frequency_to_velocity_mm_s(
-                np.repeat(delta_hz, 8) * corrected_fraction,
-            )
+            expected = np.repeat(delta_hz, 8) * corrected_fraction * coefficient * 8.52e-7 * 1e3
             np.testing.assert_allclose(signed, expected, rtol=1e-6)
             expected_beat = per_beat_signal_analysis(signed, boundaries, 3, index_base=0)
             dataset = output[processing_path(per_beat, band_root)]
+            assert read_dataset_attrs(dataset)["velocity_conversion_mode"] == mode
             np.testing.assert_array_equal(dataset[:], expected_beat.velocity_signal_per_beat)
             assert dataset.attrs["source_path"] == processing_path(continuous, band_root)
             filtered = output[processing_path(filtered_continuous, band_root)][:]

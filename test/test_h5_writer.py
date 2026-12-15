@@ -17,6 +17,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from app_settings import UserSettings  # noqa: E402
 from input_output.writers.h5 import (  # noqa: E402
     h5_write_checkpoint,
     set_attr_safe,
@@ -62,6 +63,7 @@ class H5WriterTests(unittest.TestCase):
                 self.assertEqual(1, read_array.call_count)
 
             with (
+                UserSettings(values={}).activate(),
                 patch.object(dv, "optic_disc_measurements", wraps=dv.optic_disc_measurements) as resolve_disc,
                 patch.object(hd, "_resolve_frequency_bands", wraps=hd._resolve_frequency_bands) as resolve_bands,
             ):
@@ -85,6 +87,12 @@ class H5WriterTests(unittest.TestCase):
                 self.assertAlmostEqual(pixel_pitch.isotropic_m, 1.921e-3 / 3)
                 self.assertIs(result, dv.calibrated_segmentation(hd, (3, 2)))
                 self.assertEqual(resolve_disc.call_count, 2)
+
+                with UserSettings(values={"pixel_pitch_source": "hd"}).activate():
+                    hd_calibrated = dv.calibrated_segmentation(hd, (2, 3))
+                    self.assertIs(hd_calibrated[2], hd.pixel_pitch())
+                    self.assertIs(hd_calibrated, dv.calibrated_segmentation(hd, (2, 3)))
+                self.assertIs(moments.pixel_pitch, dv.calibrated_segmentation(hd, (2, 3))[2])
 
     def test_default_compression_preserves_float32_bits(self) -> None:
         values = np.tile(
@@ -234,8 +242,9 @@ class H5WriterTests(unittest.TestCase):
                 self.assertEqual(version, h5file.attrs["eyeflow_version"])
                 self.assertEqual(
                     {"EF_version": version},
-                    json.loads(_read_scalar_string(h5file["app_versions"])),
+                    json.loads(_read_scalar_string(h5file["Meta/AppVersions"])),
                 )
+                self.assertNotIn("app_versions", h5file)
 
     def test_initialize_output_h5_places_registration_under_meta(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -256,7 +265,10 @@ class H5WriterTests(unittest.TestCase):
                     data=np.asarray([0.1, 0.2], dtype=np.float32),
                 )
 
-            with h5py.File(output_path, "w") as output_h5:
+            with (
+                UserSettings(values={"copy_hd_passthrough": True}).activate(),
+                h5py.File(output_path, "w") as output_h5,
+            ):
                 initialize_output_h5(
                     output_h5,
                     holodoppler_source_file=str(source_path),
@@ -293,9 +305,12 @@ class H5WriterTests(unittest.TestCase):
                 confidence.attrs["unit"] = "1"
             with h5py.File(hd_path, "r") as hd, h5py.File(dv_path, "r") as dv:
                 with h5py.File(output_path, "w") as output_h5:
-                    with patch(
-                        "input_output.writers.h5_initialization.open_h5",
-                        side_effect=AssertionError("input was reopened"),
+                    with (
+                        UserSettings(values={"copy_hd_passthrough": True}).activate(),
+                        patch(
+                            "input_output.writers.h5_initialization.open_h5",
+                            side_effect=AssertionError("input was reopened"),
+                        ),
                     ):
                         initialize_output_h5(
                             output_h5,
@@ -311,26 +326,26 @@ class H5WriterTests(unittest.TestCase):
                 self.assertEqual("pixel", registration.attrs["unit"])
                 np.testing.assert_array_equal(values, registration[()])
                 self.assertEqual(
-                    "test", json.loads(_read_scalar_string(output_h5["app_versions"]))["DV_version"],
+                    "test", json.loads(_read_scalar_string(output_h5["Meta/AppVersions"]))["DV_version"],
                 )
                 self.assertEqual(
                     "right",
                     _read_scalar_string(
-                        output_h5["Segmentation/Laterality/EyeLaterality"]
+                        output_h5["ImageFeatures/Laterality/EyeLaterality"]
                     ),
                 )
                 self.assertAlmostEqual(
                     0.875,
                     float(
                         output_h5[
-                            "Segmentation/Laterality/EyeLateralityConfidence"
+                            "ImageFeatures/Laterality/EyeLateralityConfidence"
                         ][()]
                     ),
                 )
                 self.assertEqual(
                     "1",
                     output_h5[
-                        "Segmentation/Laterality/EyeLateralityConfidence"
+                        "ImageFeatures/Laterality/EyeLateralityConfidence"
                     ].attrs["unit"],
                 )
 
@@ -360,14 +375,14 @@ class H5WriterTests(unittest.TestCase):
                 self.assertEqual(
                     "left",
                     _read_scalar_string(
-                        output_h5["Segmentation/Laterality/EyeLaterality"]
+                        output_h5["ImageFeatures/Laterality/EyeLaterality"]
                     ),
                 )
                 self.assertAlmostEqual(
                     0.75,
                     float(
                         output_h5[
-                            "Segmentation/Laterality/EyeLateralityConfidence"
+                            "ImageFeatures/Laterality/EyeLateralityConfidence"
                         ][()]
                     ),
                 )

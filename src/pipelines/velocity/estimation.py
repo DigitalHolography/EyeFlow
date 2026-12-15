@@ -12,6 +12,7 @@ from time import perf_counter
 
 import numpy as np
 
+from app_settings import UserSettings
 from calculations.topology import annulus_mask
 from calculations.topology.morphology import (
     DEFAULT_BACKGROUND_MASK_RADIUS_PX,
@@ -23,11 +24,10 @@ from runtime_limits import cap_parallel_jobs
 from utils.logger import Logger
 from velocity_calibration import (
     BAND_LF_LOW_RELATIVE_THRESHOLD,
-    DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
     DEFAULT_LASER_WAVELENGTH_METERS,
     DEFAULT_NUMERICAL_APERTURE,
     physical_velocity_provenance,
-    validate_band_ratio_frequency_scale_hz,
+    velocity_conversion_coefficient,
 )
 
 from .models import (
@@ -106,7 +106,6 @@ class _PreparedVelocityWorkflow:
     reconstruction_mask: np.ndarray
     reconstruct_background: Callable[[np.ndarray], _BackgroundReconstruction]
     remove_background: Callable[[np.ndarray, np.ndarray], np.ndarray]
-    convert_velocity: Callable[[np.ndarray, float, float], np.ndarray]
     correction_provenance: Mapping[str, object]
 
 
@@ -246,9 +245,6 @@ def resolve_velocity_estimator_inputs(
     image_maps: ImageMaps,
     *,
     velocity_estimation_method: str,
-    band_ratio_frequency_scale_hz: float = (
-        DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
-    ),
 ) -> VelocityEstimatorInputs:
     """Resolve and validate the method-specific estimator input model."""
 
@@ -284,9 +280,7 @@ def resolve_velocity_estimator_inputs(
         )
     _validate_matching_volumes(method, first_volume, second_volume)
     if method == FREQUENCY_BANDS_METHOD:
-        frequency_scale_hz = validate_band_ratio_frequency_scale_hz(
-            band_ratio_frequency_scale_hz
-        )
+        frequency_scale_hz = UserSettings.current().band_ratio_frequency_scale_hz
         inputs: VelocityEstimatorInputs = FrequencyBandsEstimatorInputs(
             method=method,
             first_volume=first_volume,
@@ -473,17 +467,17 @@ def _estimator_chunk_slices(
 
 
 def _doppler_frequency_to_velocity_mm_s(
-    frequency_hz,
+    frequency_hz: np.ndarray,
     laser_wavelength_m: float = DEFAULT_LASER_WAVELENGTH_METERS,
     numerical_aperture: float = DEFAULT_NUMERICAL_APERTURE,
 ) -> np.ndarray:
-    """Apply v = 2 * wavelength * Doppler frequency / NA and return mm/s."""
+    """Convert signed Doppler frequency differences to velocity in mm/s."""
+    coefficient = velocity_conversion_coefficient(numerical_aperture)
     frequency_hz = np.asarray(frequency_hz, dtype=np.float32)
     return (
-        np.float32(2e3)
+        np.float32(coefficient * 1e3)
         * laser_wavelength_m
         * frequency_hz
-        / numerical_aperture
     ).astype(np.float32, copy=False)
 
 
@@ -512,7 +506,6 @@ def _prepare_doppler_moments_workflow(
         reconstruction_mask=mask,
         reconstruct_background=partial(_reconstruct_background, mask=mask),
         remove_background=_signed_rms_difference,
-        convert_velocity=_doppler_frequency_to_velocity_mm_s,
         correction_provenance=_telea_provenance(operation="dilation", radius=radius),
     )
 
@@ -536,7 +529,6 @@ def _prepare_frequency_bands_workflow(
             _reconstruct_background, mask=mask, telea_working_peak=_BAND_TELEA_WORKING_PEAK,
         ),
         remove_background=_signed_rms_difference,
-        convert_velocity=_doppler_frequency_to_velocity_mm_s,
         correction_provenance={
             **_telea_provenance(operation="erosion", radius=radius),
             "velocity_inpainting_working_peak": _BAND_TELEA_WORKING_PEAK,
@@ -573,7 +565,6 @@ def estimate_retinal_velocity(
     section_outer_radius_frac: float = SECTION_OUTER_RADIUS_FRAC,
     laser_wavelength: float = DEFAULT_LASER_WAVELENGTH_METERS,
     numerical_aperture: float = DEFAULT_NUMERICAL_APERTURE,
-    band_ratio_frequency_scale_hz: float = DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
     retain_velocity_video: bool = True,
     velocity_video_allocator: VelocityVideoAllocator | None = None,
 ) -> RetinalVelocityData:
@@ -582,7 +573,6 @@ def estimate_retinal_velocity(
     inputs = resolve_velocity_estimator_inputs(
         image_maps,
         velocity_estimation_method=velocity_estimation_method,
-        band_ratio_frequency_scale_hz=band_ratio_frequency_scale_hz,
     )
     frame_count, height, width = map(int, inputs.first_volume.shape)
     spatial_shape = (height, width)
@@ -623,7 +613,7 @@ def estimate_retinal_velocity(
         frequency_hz = chunk.rms_frequency
         background = workflow.reconstruct_background(frequency_hz)
         corrected_hz = workflow.remove_background(frequency_hz, background.frequency_hz)
-        velocity = workflow.convert_velocity(corrected_hz, laser_wavelength, numerical_aperture)
+        velocity = _doppler_frequency_to_velocity_mm_s(corrected_hz, laser_wavelength, numerical_aperture)
         accumulator.update(chunk, background.frequency_hz, corrected_hz, velocity)
         repaired_frames[chunk.frame_slice] = background.repaired_frames
         diagnostic_counts.update(chunk.diagnostic_counts)

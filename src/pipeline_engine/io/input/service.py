@@ -989,10 +989,13 @@ class InputService:
             self._metric("input_interval_samples_dropped")
         intervals.append(interval)
 
-    def configure(self, graphs: Mapping[str, StageGraph | None],
-                  run_settings: Mapping[str, object] | None = None, *,
-                  expected_invocations: Mapping[str, tuple[str, ...]] | None = None,
-                  execution_order: tuple[str, ...] | None = None) -> None:
+    def configure(
+        self,
+        graphs: Mapping[str, StageGraph | None],
+        *,
+        expected_invocations: Mapping[str, tuple[str, ...]] | None = None,
+        execution_order: tuple[str, ...] | None = None,
+    ) -> None:
         """Resolve graph declarations without running callbacks or reading videos.
 
         Invalid/missing candidates are recorded, leaving branch validation and
@@ -1002,12 +1005,10 @@ class InputService:
         from input_output.schema.holodoppler import HolodopplerSource
         from input_output.schema.doppler_view import DopplerViewSource
         from input_output.readers.h5 import RawH5SourceReader
-        from app_settings import selected_velocity_methods
+        from app_settings import UserSettings, selected_velocity_methods
 
         started = perf_counter()
-        settings = run_settings or {}
-        selection = settings.get("velocity_workflow_selection", "both")
-        methods = set(selected_velocity_methods(selection))
+        methods = set(selected_velocity_methods(UserSettings.current().velocity_estimation_method))
         adapters = {slot: cls(RawH5SourceReader(h5file=self.sources[slot], label=slot.upper())) for slot, cls in
                     (("hd", HolodopplerSource), ("dv", DopplerViewSource))
                     if self.sources.get(slot) is not None}

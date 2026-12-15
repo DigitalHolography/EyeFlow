@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from app_settings import UserSettings
 from calculations.blood_volume_rate import (
     TOTAL_MASKED_EDGES_WINDOW_SIZE,
     TOTAL_MASKED_EDGES_WINDOW_STRIDE,
@@ -137,7 +138,8 @@ def _gradient_edge_dataset(
         (right - left) * np.float32(profile_pixel_size_mm),
         np.float32(np.nan),
     )
-    rate = circular_lumen_flow(velocity, diameter_mm)
+    vessel_size_correction = UserSettings.current().bvr_vessel_size_correction
+    rate = circular_lumen_flow(velocity, diameter_mm, vessel_size_correction=vessel_size_correction)
     source_attrs: dict[str, object] = {
         "source_edge_storage": (
             "persisted_hdf5"
@@ -167,6 +169,7 @@ def _gradient_edge_dataset(
             **source_attrs,
             "diameter_model": "gradient_edge_separation_times_profile_pixel_size",
             "cross_section_model": "circular_pi_diameter_squared_over_4",
+            "vessel_size_correction": "sqrt_diameter_over_0.08_mm" if vessel_size_correction else "disabled",
             "velocity_reduction": "mean_over_finite_transverse_profile_samples",
             "profile_pixel_size_mm": np.float32(profile_pixel_size_mm),
             "edge_temporal_reduction": (
@@ -187,6 +190,7 @@ def pack_mask_derived_outputs(
     """Calculate masked-edge and total masked-edge flow for both vessels."""
 
     schema = EyeFlowOutputPaths.active(output_paths)
+    vessel_size_correction = UserSettings.current().bvr_vessel_size_correction
     diameters, _, radial_widths = mask_derived_lumen_geometry(
         (prepared_topologies["artery"], prepared_topologies["vein"]),
         pixel_size_mm=pixel_size_mm,
@@ -212,7 +216,7 @@ def pack_mask_derived_outputs(
                 f"Required raw per-beat segment velocity is unavailable for {vessel_name}."
             )
         velocity = _metric_data(velocity_per_beat_outputs[velocity_path])
-        rate = circular_lumen_flow(velocity, diameter_mm)
+        rate = circular_lumen_flow(velocity, diameter_mm, vessel_size_correction=vessel_size_correction)
         masked = DatasetValue(
             rate,
             {
@@ -226,6 +230,7 @@ def pack_mask_derived_outputs(
                 "diameter_model": "masked_pixel_count_over_radial_width",
                 "diameter_model_assumption": "locally_radial_vessel",
                 "cross_section_model": "circular_pi_diameter_squared_over_4",
+                "vessel_size_correction": "sqrt_diameter_over_0.08_mm" if vessel_size_correction else "disabled",
                 "annulus_geometry": "native_pixel_center_section_mask",
                 "annulus_edge_handling": "outer_radius_clipped_to_configured_limit",
                 "native_pixel_size_mm": np.float32(pixel_size_mm),

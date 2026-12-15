@@ -71,8 +71,9 @@ calibration omits calibrated tables, metrics, and frequency figures while
 retaining available power spectra.
 
 Frame interval is `batch_stride / sampling_freq` seconds. The HD `pixel_pitch`
-JSON value is `[x, y]` in metres. EyeFlow requires approximately equal values
-when using the HD pitch.
+JSON value is `[x, y]` in metres and is exported to `/Meta/PixelPitchCamera_m`
+when available. EyeFlow requires approximately equal axis values when using
+the HD pitch for retinal measurements.
 
 ## DV source and spatial alignment
 
@@ -86,20 +87,20 @@ for vessel support; choroid mask uses nonzero. Missing or malformed optional
 sources have different policies: absence may skip a dependent product, while a
 present malformed source fails validation.
 
-EyeFlow assumes a physical optic-disc height of 1.921 mm and divides it by the
-disc height in pixels after alignment to the HD frame. A usable disc mask
-supplies its vertical span when the height is missing. The resulting
-isotropic pitch calibrates physical vessel measurements and is written in
-metres to `/Meta/PixelPitch_m` with its source and reference height.
-EyeFlow resolves and shares the optic disc and pixel pitch for each HD image
-shape. When DopplerView provides a center, width, and height without a mask,
-EyeFlow reconstructs the ellipse once and uses it for the published optic-disc
-mask and capillary gap support.
+The JSON setting `pixel_pitch_source` defaults to `"optic_disc"`. EyeFlow
+divides the 1.921 mm reference height by the disc height in pixels after
+alignment to the HD frame. A usable disc mask supplies its vertical span
+when the height is missing. Set the preference to `"hd"` to try the HD pitch
+first. EyeFlow uses the other source when the preferred source is missing.
+Physical vessel measurements use the scalar isotropic pitch written in metres
+to `/ImageFeatures/PixelPitchImage_m` with its source and any reference height.
 
-When optic-disc geometry cannot be used, EyeFlow uses the HD pitch for
-measurements and for the size of the centered 1.921 mm fallback circle.
-`/Meta/PixelPitch_m` records the HD source in that case. The centered fallback
-disables vein measurement while retaining vein background support.
+When DopplerView provides a center, width, and height, EyeFlow can reconstruct
+the ellipse for the published optic-disc mask and capillary gap support.
+Without usable disc geometry, EyeFlow uses the HD pitch for measurements
+and for the size of the centered 1.921 mm fallback circle. The centered
+fallback disables vein measurement while retaining vein background support.
+At least one pitch source is required.
 
 Calculations use native `(y, x)` masks alongside HD images. Output
 segmentation and 2-D maps flip Y once and transpose to EyeFlow's lower-left
@@ -107,9 +108,9 @@ segmentation and 2-D maps flip Y once and transpose to EyeFlow's lower-left
 alignment from equal or swapped dimensions alone.
 
 Shared topology writes vessel neighborhoods for every velocity workflow.
-`/Segmentation/Artery/Mask/OuterNeighborhood` is the dilated artery mask XOR
-the artery mask. `/Segmentation/Artery/Mask/InnerNeighborhood` is the eroded
-artery mask XOR the artery mask. `/Segmentation/Vein/Mask/InnerNeighborhood`
+`/ImageFeatures/Artery/Mask/OuterNeighborhood` is the dilated artery mask XOR
+the artery mask. `/ImageFeatures/Artery/Mask/InnerNeighborhood` is the eroded
+artery mask XOR the artery mask. `/ImageFeatures/Vein/Mask/InnerNeighborhood`
 applies the same erosion rule to the vein mask. These masks use a 2-pixel disk
 and are stored as `uint8` 0/1 in the lower-left `(x, y)` frame. For both artery
 and vein, `png/masks/` contains native-orientation PNGs named
@@ -119,7 +120,7 @@ and vein, `png/masks/` contains native-orientation PNGs named
 
 `topology_core` can produce three gap masks:
 
-| Output under `/Segmentation/Gaps` | Meaning |
+| Output under `/ImageFeatures/Gaps` | Meaning |
 |---|---|
 | `Legacy` | Retinal/choroid vessel and optic-disc exclusion within the central cutoff |
 | `GapsFromM0ff` | White gaps after flat-field temporal median, contrast enhancement, bright-vessel threshold, and dilation |
@@ -194,7 +195,12 @@ radius. Unfilled finite pixels retain their measured frequency. Vessel
 averages use the original measurement masks, so unfilled finite vessel
 pixels contribute zero to the corrected signal.
 
-The shared `/Segmentation/Artery` and `/Segmentation/Vein` groups each store
+Both workflows use `v = C * wavelength_m * delta_sigma_hz * 1000` in mm/s.
+The JSON setting `velocity_conversion_mode` defaults to `"default"` with
+`C = 8`. The `"experimental"` mode uses `C = 2 / NA`. Velocity provenance
+records the selected mode and the coefficient used.
+
+The shared `/ImageFeatures/Artery` and `/ImageFeatures/Vein` groups each store
 one `Inner_bkg` from BandRatio and one `Outer_bkg` from Doppler moments.
 These maps are available whenever the corresponding inputs yield a reconstruction.
 Each is a losslessly compressed float32 image in lower-left `(x, y)` order,
@@ -242,6 +248,14 @@ dimensionless velocity metadata is invalid.
 A failed method does not erase the other's accepted products; run status and
 failure attributes identify partial results.
 
+## Blood-volume rate
+
+BVR uses the effective pitch in `/ImageFeatures/PixelPitchImage_m` for vessel
+dimensions. By default, `bvr_vessel_size_correction` is false and all BVR
+methods compute `Q = v * pi * diameter_mm^2 / 4` in mm³/s. Setting it to true
+divides the velocity by `sqrt(diameter_mm / 0.08)` before computing flow.
+Total masked-edge BVR aggregates the selected model's values.
+
 ## Output and serialization
 
 Article figures use 11 pt typography and 0.4 pt borders. Diagnostic figures
@@ -252,7 +266,8 @@ line when finite phases are available.
 `EyeFlowOutputPaths.active()` in `schema/eyeflow_output.py` owns current HDF5
 paths. The primary file is `h5/<stem>_EF.h5` under `<stem>_EF/`. Major roots are
 `/ProcessingMoments`, `/ProcessingBandRatio`, `/ProcessingSpectrograms`,
-`/ProcessingWidth`, `/Segmentation`, and `/Meta`. Every artifact basename starts
+`/ProcessingWidth`, `/ImageFeatures`, and `/Meta`. Application versions are
+stored as scalar JSON at `/Meta/AppVersions`. Every artifact basename starts
 with `<stem>_`; the shared naming helper applies this once. Type directories
 (`png`, `gif`, `eps`, `avi`, `mp4`, `pdf`, `html`) are created when used. Reports and figures
 are selected by their producing pipelines; use their code for current page

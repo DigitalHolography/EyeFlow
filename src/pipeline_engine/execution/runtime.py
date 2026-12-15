@@ -10,7 +10,7 @@ from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
-from app_settings import UserSettings, selected_velocity_methods, user_settings
+from app_settings import UserSettings, selected_velocity_methods
 
 from input_output.readers.h5 import PipelineInputSource, RawH5SourceReader
 from input_output.readers.h5 import load_h5_sidecar_config
@@ -82,12 +82,12 @@ def run_pipelines_to_output(
     """Run resolved pipelines and write outputs through an OutputManager."""
     setup_started = perf_counter()
     Logger.log_perf(f"START stage=run/runtime_setup at={setup_started:.6f}")
-    settings = (settings if settings is not None else user_settings).for_run()
+    settings = (settings if settings is not None else UserSettings.current()).for_run()
     with Logger.perf_stage("run/runtime_output_prepare"):
         output_manager.prepare()
     output_h5_path = output_manager.path_for(OutputType.H5)
     budget = current_resources() or ResourceBudget()
-    with budget.activate():
+    with budget.activate(), settings.activate():
         with Logger.perf_stage("run/product_storage"):
             storage = ProductStorage(budget=budget)
         try:
@@ -123,7 +123,6 @@ def run_pipelines_to_output(
                     pipelines=pipelines,
                     target_names=target_names,
                     pipeline_options=pipeline_options or {},
-                    settings=settings,
                     holodoppler_h5=holodoppler_h5,
                     dopplerview_h5=dopplerview_h5,
                     on_pipeline_start=on_pipeline_start,
@@ -197,7 +196,6 @@ def _execute_input(
     pipelines: Sequence[PipelineDescriptor],
     target_names: Sequence[str],
     pipeline_options: Mapping[str, Sequence[str]],
-    settings: UserSettings,
     holodoppler_h5: Path | None,
     dopplerview_h5: Path | None,
     on_pipeline_start: Callable[[str, int, int], None] | None,
@@ -211,22 +209,19 @@ def _execute_input(
     cleanup. Final output ownership remains with AcquisitionCompletion.
     """
     io = completion.io
+    settings = UserSettings.current()
     hd_h5, dv_h5 = io.open_sources(holodoppler_h5, dopplerview_h5)
     _initialize_work_h5(
         work_h5=work_h5, pipelines=pipelines, target_names=target_names,
         pipeline_options=pipeline_options,
-        settings=settings,
         holodoppler_h5=holodoppler_h5, dopplerview_h5=dopplerview_h5,
         hd_source_h5=hd_h5, dv_source_h5=dv_h5,
     )
-    sources = _prepare_input_replay(
-        io, work_h5, hd_h5, dv_h5, settings,
-        policy=InputPolicy(input_backend=settings.input_backend, unknown_transport=settings.input_unknown_transport),
-    )
+    sources = _prepare_input_replay(io, work_h5, hd_h5, dv_h5)
     with Logger.perf_stage("run/plan_graph_construction"):
         plan = _build_execution_plan(pipelines, target_names, pipeline_options)
     sources.service.configure(
-        plan.graphs, {"velocity_workflow_selection": settings.velocity_estimation_method},
+        plan.graphs,
         execution_order=tuple(p.name for p in pipelines),
         expected_invocations={name: selected_velocity_methods(settings.velocity_estimation_method)
                               for name in plan.variant_dependents},
@@ -271,13 +266,17 @@ def _execute_input(
     return output_h5_path
 
 
-def _prepare_input_replay(io, work_h5, hd_h5, dv_h5, settings, *, policy=None) -> _InputSources:
+def _prepare_input_replay(io, work_h5, hd_h5, dv_h5) -> _InputSources:
     """Register replay cleanup and build the shared typed HD/DV source views."""
     started = perf_counter()
     Logger.log_perf(
         f"START pipeline=run variant=shared stage=input_replay_setup at={started:.6f}"
     )
-    service = io.start_input(policy)
+    settings = UserSettings.current()
+    service = io.start_input(InputPolicy(
+        input_backend=settings.input_backend,
+        unknown_transport=settings.input_unknown_transport,
+    ))
     hd_config = load_h5_sidecar_config(hd_h5, source="hd")
     write_root_attributes(work_h5, {"band_limited_harmonics": settings.band_limited_harmonics})
     dv_config = load_h5_sidecar_config(dv_h5, source="dv")
@@ -589,7 +588,6 @@ def _initialize_work_h5(
     pipelines: Sequence[PipelineDescriptor],
     target_names: Sequence[str],
     pipeline_options: Mapping[str, Sequence[str]],
-    settings: UserSettings,
     holodoppler_h5: Path | None,
     dopplerview_h5: Path | None,
     hd_source_h5=None,
@@ -600,6 +598,7 @@ def _initialize_work_h5(
         f"START pipeline=run variant=shared stage=output_initialization at={started:.6f}"
     )
     with work_h5.checkpoint():
+        settings = UserSettings.current()
         initialize_output_h5(
             work_h5,
             holodoppler_source_file=(str(holodoppler_h5) if holodoppler_h5 is not None else None),
@@ -608,7 +607,6 @@ def _initialize_work_h5(
             ),
             holodoppler_source_h5=hd_source_h5,
             dopplerview_source_h5=dv_source_h5,
-            copy_hd_passthrough=settings.copy_hd_passthrough,
         )
         write_root_attributes(work_h5, {
             "pipeline_targets": list(target_names),

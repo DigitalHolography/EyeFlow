@@ -227,7 +227,7 @@ class ChunkedAnalysisAndSchemaTests(unittest.TestCase):
             schema.analysis.fRMS_bkg_avg,
         )
         self.assertTrue(
-            schema.segmentation.artery.branch_label_map.startswith("Segmentation/")
+            schema.segmentation.artery.branch_label_map.startswith("ImageFeatures/")
         )
         typed = _typed_velocity()
         shared = pack_velocity_outputs(typed)

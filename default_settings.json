@@ -8,7 +8,7 @@
     "lowrank_waveform_decomposition": true,
     "pdf_report": true,
     "spatial_gradient_moment0": false,
-    "temporal_aggregations": true,
+    "temporal_aggregations": false,
     "waveform_shape_metrics": true,
     "velocity_analysis": true
   },
@@ -45,6 +45,9 @@
   "band_ratio_frequency_scale_hz": 1.0,
   "band_limited_harmonics": 12,
   "copy_hd_passthrough": false,
+  "bvr_vessel_size_correction": false,
+  "pixel_pitch_source": "optic_disc",
+  "velocity_conversion_mode": "default",
   "input_backend": "auto",
   "input_unknown_transport": "coordinator",
   "ui_mode": "minimal"

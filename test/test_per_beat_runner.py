@@ -14,6 +14,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from app_settings import UserSettings  # noqa: E402
 from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (  # noqa: E402
     spectral_cardiac_cycle_analysis,
 )
@@ -62,20 +63,23 @@ class PerBeatRunnerTests(unittest.TestCase):
             provenance={"beat_index_base": 0},
         )
 
-        with patch(
-            "pipelines.velocity_analysis.runner.run_per_beat_analysis",
-            return_value="result",
-        ) as run:
+        with (
+            UserSettings(values={"band_limited_harmonics": 4}).activate(),
+            patch(
+                "pipelines.velocity_analysis.runner.run_per_beat_analysis",
+                return_value="result",
+            ) as run,
+        ):
             result = _run_velocity_per_beat_analysis(
                 retinal,
                 source_data,
                 artery_segments,
                 vein_segments,
-                harmonic_count=4,
             )
 
         self.assertEqual("result", result)
         inputs = run.call_args.args[0]
+        self.assertEqual(4, inputs.band_limited_harmonics)
         self.assertIs(inputs.arterial_velocity_segments, artery_signal)
         self.assertIsNotNone(inputs.arterial_filtered_velocity_segments)
         self.assertIs(inputs.venous_velocity_segments, vein_signal)
@@ -91,14 +95,16 @@ class PerBeatRunnerTests(unittest.TestCase):
 
         self.assertIs(actual, segment_velocity)
 
-    def test_velocity_conversion_uses_twice_the_wavelength_over_aperture(
+    def test_velocity_conversion_uses_the_selected_coefficient(
         self,
     ) -> None:
-        result = _doppler_frequency_to_velocity_mm_s(
-            np.asarray([1.0], dtype=np.float32)
-        )
-
-        np.testing.assert_allclose(result, [2e3 * 8.52e-7 / 0.76])
+        frequency = np.asarray([1.0, -1.0, np.nan], dtype=np.float32)
+        with UserSettings(values={}).activate():
+            with UserSettings(values={"velocity_conversion_mode": "experimental"}).activate():
+                experimental = _doppler_frequency_to_velocity_mm_s(frequency, numerical_aperture=0.5)
+            default = _doppler_frequency_to_velocity_mm_s(frequency, numerical_aperture=0.5)
+        np.testing.assert_allclose(default, [8e3 * 8.52e-7, -8e3 * 8.52e-7, np.nan])
+        np.testing.assert_allclose(experimental, [4e3 * 8.52e-7, -4e3 * 8.52e-7, np.nan])
 
     def test_global_per_beat_signal_uses_global_signal_when_segments_exist(self) -> None:
         frame_count = 32

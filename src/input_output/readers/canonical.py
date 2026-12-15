@@ -10,17 +10,10 @@ import numpy as np
 from app_settings import validate_velocity_estimation_method
 from calculations.topology import OpticDisc
 from retinal_source_data import (
-    CalibratedSegmentation,
     DopplerViewMetadata,
     ImageMaps,
-    PixelPitch,
-    RetinalSegmentation,
     RetinalSourceData,
     VesselMasks,
-)
-from velocity_calibration import (
-    DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
-    validate_band_ratio_frequency_scale_hz,
 )
 
 if TYPE_CHECKING:
@@ -36,9 +29,6 @@ def load_retinal_source_data(
     *,
     velocity_estimation_method: str = "doppler_moments",
     include_spectrograms: bool = True,
-    band_ratio_frequency_scale_hz: float = (
-        DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
-    ),
 ) -> RetinalSourceData:
     """Load canonical sources, optionally including spectra for direct callers.
 
@@ -47,9 +37,6 @@ def load_retinal_source_data(
     """
 
     method = validate_velocity_estimation_method(velocity_estimation_method)
-    frequency_scale_hz = validate_band_ratio_frequency_scale_hz(
-        band_ratio_frequency_scale_hz
-    )
     if method == "frequency_bands":
         band_lf, band_hf = hd.frequency_bands()
         spatial_reference = band_lf
@@ -77,26 +64,7 @@ def load_retinal_source_data(
         pixel_pitch=pixel_pitch,
         doppler_view=dv_metadata,
         velocity_estimation_method=method,
-        band_ratio_frequency_scale_hz=frequency_scale_hz,
     )
-
-
-def _read_calibrated_segmentation(
-    hd: HolodopplerSource,
-    dv: DopplerViewSource,
-    image_shape: tuple[int, int],
-) -> CalibratedSegmentation:
-    """Use the disc height for calibration when DopplerView supplies usable geometry."""
-    vessels, optic_disc, dv_metadata = _read_aligned_measurements(dv, image_shape)
-    height_pixels = optic_disc.height if optic_disc is not None else None
-    pixel_pitch = PixelPitch.from_optic_disc_height(height_pixels) or hd.pixel_pitch()
-
-    if optic_disc is None:
-        optic_disc = OpticDisc.centered_fallback(
-            image_shape, pixel_pitch_mm=pixel_pitch.isotropic_mm
-        )
-    segmentation = RetinalSegmentation(vessels=vessels, optic_disc=optic_disc)
-    return segmentation, dv_metadata, pixel_pitch
 
 
 def _read_aligned_measurements(

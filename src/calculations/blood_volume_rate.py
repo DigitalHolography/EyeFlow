@@ -15,7 +15,7 @@ from calculations.topology.geometry import AnnulusGeometry
 
 TOTAL_MASKED_EDGES_WINDOW_SIZE = 9
 TOTAL_MASKED_EDGES_WINDOW_STRIDE = 1
-R_SIGMA_REFERENCE_DIAMETER_MM = np.float32(0.08)  # d_0 = 80 micrometres
+R_SIGMA_REFERENCE_DIAMETER_MM = np.float32(0.08)
 
 
 def mask_derived_lumen_geometry(
@@ -80,8 +80,10 @@ def mask_derived_lumen_geometry(
     return tuple(diameters), tuple(mask_areas), radial_widths
 
 
-def circular_lumen_flow(velocity: ArrayLike, diameter_mm: ArrayLike) -> NDArray[np.float32]:
-    """Apply the diameter-width correction to circular-lumen flow."""
+def circular_lumen_flow(
+    velocity: ArrayLike, diameter_mm: ArrayLike, *, vessel_size_correction: bool = False,
+) -> NDArray[np.float32]:
+    """Return circular-lumen flow, optionally dividing velocity by sqrt(d/0.08 mm)."""
 
     velocity_tbkr = np.asarray(velocity, dtype=np.float32)
     diameter = np.asarray(diameter_mm, dtype=np.float32)
@@ -98,8 +100,9 @@ def circular_lumen_flow(velocity: ArrayLike, diameter_mm: ArrayLike) -> NDArray[
             "per-beat velocity dimensions."
         )
     lumen_area = np.float32(np.pi / 4.0) * diameter**2
-    R_sigma = np.sqrt(diameter / R_SIGMA_REFERENCE_DIAMETER_MM)
-    return (velocity_tbkr / R_sigma * lumen_area).astype(
+    if vessel_size_correction:
+        velocity_tbkr = velocity_tbkr / np.sqrt(diameter / R_SIGMA_REFERENCE_DIAMETER_MM)
+    return (velocity_tbkr * lumen_area).astype(
         np.float32,
         copy=False,
     )

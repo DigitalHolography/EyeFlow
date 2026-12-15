@@ -173,10 +173,10 @@ def test_publishes_cutoff_gaps_with_dilated_vessels_and_aligns_all_sources(sourc
     np.testing.assert_array_equal(capillary_zones(ctx), expected)
     assert not capillary_zones(ctx).flags.writeable
     path = EyeFlowOutputPaths.active().segmentation.gaps
-    assert path == "Segmentation/Gaps/Mask"
+    assert path == "ImageFeatures/Gaps/Mask"
     with h5py.File(tmp_path / "out.h5", "w") as output:
         PipelineH5Output(output).write_many(metrics)
-        assert "Segmentation/Capillary" not in output
+        assert "ImageFeatures/Capillary" not in output
         dataset = output[path]
         np.testing.assert_array_equal(dataset[:], np.flip(expected, axis=0).T)
         assert dataset.dtype == np.uint8
@@ -188,7 +188,7 @@ def test_publishes_cutoff_gaps_with_dilated_vessels_and_aligns_all_sources(sourc
         np.testing.assert_array_equal(
             dataset[:], output[EyeFlowOutputPaths.active().segmentation.gaps_legacy][:],
         )
-        assert "Segmentation/Gaps/value" not in output
+        assert "ImageFeatures/Gaps/value" not in output
         assert EyeFlowOutputPaths.active().segmentation.gaps_from_m0ff not in output
         dataset = output[EyeFlowOutputPaths.active().segmentation.gaps_legacy]
         assert dataset.attrs["retinal_vessel_binarization"] == "logits > 0.1"
@@ -345,7 +345,7 @@ def test_m0ff_vessel_union_gap_intersection_persistence_and_spectral_consumer(
             assert segmentation.gaps_legacy not in output
             np.testing.assert_array_equal(saved, new & saved_allowed)
         np.testing.assert_array_equal(saved, np.flip(combined, axis=0).T)
-        assert "Segmentation/Gaps/value" not in output
+        assert "ImageFeatures/Gaps/value" not in output
         attrs = output[segmentation.gaps_from_m0ff].attrs
         assert attrs["source_path"] == f"/{source_name}"
         assert attrs["image_origin"] == "lower_left"
@@ -361,7 +361,7 @@ def test_m0ff_vessel_union_gap_intersection_persistence_and_spectral_consumer(
     spectra = frame[None, None]
     power, attrs = preprocess_spectrograms(spectra, combined)[paths.spectrograms_masked]
     assert power[0, 0] == np.median(frame[combined])
-    assert attrs["mask_source_path"] == "/Segmentation/Gaps/Mask"
+    assert attrs["mask_source_path"] == "/ImageFeatures/Gaps/Mask"
 
 
 def test_m0ff_shape_must_match_native_hd_axes(source_pair):
@@ -406,18 +406,18 @@ def test_shared_topology_exports_vessel_neighborhoods_without_velocity(source_pa
         ("OuterNeighborhood", outer),
         ("InnerNeighborhood", inner),
     ):
-        pixels, attrs = metrics[f"Segmentation/Artery/Mask/{dataset_name}"]
+        pixels, attrs = metrics[f"ImageFeatures/Artery/Mask/{dataset_name}"]
         np.testing.assert_array_equal(pixels, expected[::-1].T)
         assert pixels.dtype == np.uint8
         assert attrs["original_class"] == "bool"
         assert list(attrs["dimDesc"]) == ["x", "y"]
         assert attrs["image_origin"] == "lower_left"
         assert attrs["radius_pixels"] == 2
-    pixels, attrs = metrics["Segmentation/Vein/Mask/InnerNeighborhood"]
+    pixels, attrs = metrics["ImageFeatures/Vein/Mask/InnerNeighborhood"]
     np.testing.assert_array_equal(pixels, vein_inner[::-1].T)
     assert pixels.dtype == np.uint8
     assert list(attrs["dimDesc"]) == ["x", "y"]
-    assert attrs["source"] == "/Segmentation/Vein/Mask/value"
+    assert attrs["source"] == "/ImageFeatures/Vein/Mask/value"
 
     masks_dir = layout.ef_dir / "png" / "masks"
     expected_pngs = {

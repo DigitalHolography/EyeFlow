@@ -12,6 +12,7 @@ import h5py
 import numpy as np
 import pytest
 
+from app_settings import UserSettings
 from input_output.schema import (
     EyeFlowOutputPaths,
     HolodopplerSource,
@@ -45,10 +46,11 @@ def test_frequency_band_chunks_handle_nonpositive_samples_without_mutating_input
     low = np.tile(np.array([[[2, 0, 0], [1, 0, 2]]], dtype=np.float32), (3, 1, 1))
     low[2, 1, 2] = -2
     original_high, original_low = high.copy(), low.copy()
-    inputs = resolve_velocity_estimator_inputs(
-        ImageMaps(moment0=None, moment2=None, band_lf=low, band_hf=high),
-        velocity_estimation_method="frequency_bands", band_ratio_frequency_scale_hz=3,
-    )
+    with UserSettings(values={"band_ratio_frequency_scale_hz": 3.0}).activate():
+        inputs = resolve_velocity_estimator_inputs(
+            ImageMaps(moment0=None, moment2=None, band_lf=low, band_hf=high),
+            velocity_estimation_method="frequency_bands",
+        )
     with (
         np.errstate(divide="raise", invalid="raise"),
         patch("pipelines.velocity.estimation.Logger.log_warning") as warning,
@@ -142,8 +144,10 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
         background_mask=background_exclusion,
         optic_disc_center=(7.5, 7.5),
     )
-    result = estimate_retinal_velocity(**options, band_ratio_frequency_scale_hz=2.0)
-    sub_hz = estimate_retinal_velocity(**options, band_ratio_frequency_scale_hz=0.002)
+    with UserSettings(values={"band_ratio_frequency_scale_hz": 2.0}).activate():
+        result = estimate_retinal_velocity(**options)
+    with UserSettings(values={"band_ratio_frequency_scale_hz": 0.002}).activate():
+        sub_hz = estimate_retinal_velocity(**options)
     velocity = np.asarray(result.maps.velocity)
     reconstructed = result.maps.background_reconstruction_mask
     expected_reconstruction = np.zeros_like(artery)
@@ -165,9 +169,7 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
     background_hz = result.maps.frms_background_average[sampled_vessels].astype(np.float64)
     assert np.all(background_hz < 8.0)
     expected_delta_hz = np.sqrt(8.0**2 - background_hz**2)
-    expected = (
-        2e3 * DEFAULT_LASER_WAVELENGTH_METERS * expected_delta_hz / DEFAULT_NUMERICAL_APERTURE
-    )
+    expected = 8e3 * DEFAULT_LASER_WAVELENGTH_METERS * expected_delta_hz
     np.testing.assert_allclose(
         velocity[:, sampled_vessels], np.broadcast_to(expected, (shape[0], expected.size)), rtol=1e-5,
     )
