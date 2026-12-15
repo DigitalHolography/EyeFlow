@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from app_settings import UserSettings
 from calculations.math import nanmedian
 from calculations.math.phase_windows import (
     DEFAULT_EARLY_PHASE_INTERVAL, DEFAULT_LATE_PHASE_INTERVAL,
@@ -204,7 +205,7 @@ def run_gap_analysis(
                 early_interval=early_interval, late_interval=late_interval,
             ))
     band_limited = band_limit_gap_spectrograms(
-        per_beat, timing.cycle_durations_seconds, harmonics=ctx.settings.band_limited_harmonics,
+        per_beat, timing.cycle_durations_seconds, harmonics=UserSettings.current().band_limited_harmonics,
     )
     filtered_attrs = {
         **attrs,

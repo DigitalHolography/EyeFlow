@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 
 from .statistics import nanmedian
 
@@ -11,9 +14,11 @@ DEFAULT_LATE_PHASE_INTERVAL = (1 / 3, 1.0)
 
 
 def early_late_phase_windows(
-    phase_samples, *, early_interval=DEFAULT_EARLY_PHASE_INTERVAL,
-    late_interval=DEFAULT_LATE_PHASE_INTERVAL,
-) -> dict[str, tuple[np.ndarray, list[float]]]:
+    phase_samples: ArrayLike,
+    *,
+    early_interval: ArrayLike = DEFAULT_EARLY_PHASE_INTERVAL,
+    late_interval: ArrayLike = DEFAULT_LATE_PHASE_INTERVAL,
+) -> dict[str, tuple[NDArray[np.bool_], list[float]]]:
     """Select closed early/late intervals expressed as fractions of a cardiac cycle.
 
     Preserve source-dtype comparisons so float32 coordinates at a shared boundary
@@ -40,7 +45,12 @@ def early_late_phase_windows(
     return windows
 
 
-def phase_window_medians(values, windows, *, axis: int = 0) -> dict[str, np.ndarray]:
+def phase_window_medians(
+    values: ArrayLike,
+    windows: Mapping[str, tuple[ArrayLike, ArrayLike]],
+    *,
+    axis: int = 0,
+) -> dict[str, NDArray[np.float64] | np.float64]:
     """Reduce any named phase windows, ignoring NaNs and retaining missing cells."""
     values = np.asarray(values, dtype=np.float64)
     if values.ndim < 1:
@@ -55,6 +65,6 @@ def phase_window_medians(values, windows, *, axis: int = 0) -> dict[str, np.ndar
     return result
 
 
-def late_minus_early(early, late):
+def late_minus_early(early: ArrayLike, late: ArrayLike) -> NDArray[np.float64] | np.float64:
     """Return the signed late-minus-early difference, propagating missing values."""
     return np.asarray(late, dtype=np.float64) - np.asarray(early, dtype=np.float64)

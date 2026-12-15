@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .geometry import image_half_diagonal
+from .geometry import _normalized_radius_squared
 from .segments import SegmentTopology
 
 
@@ -16,26 +16,41 @@ def determine_segment_rotations(topology: SegmentTopology) -> np.ndarray:
     preserves a consistent sign for later vector-basis correction.
     """
 
-    rotations = np.full(topology.valid_segments.shape, np.nan, dtype=np.float32)
-    for annulus_index, branch_index in np.argwhere(topology.valid_segments):
-        segment = topology.annulus_masks[annulus_index] & (
-            topology.labels == int(topology.branch_ids[branch_index])
-        )
-        segment_centerline = topology.centerline & segment
-        tilt = _segment_tilt(
-            segment_centerline,
-            topology.optic_disc_center_xy,
-        )
+    valid_segments = topology.valid_segments
+    rotations = np.full(valid_segments.shape, np.nan, dtype=np.float32)
+    indexes = np.argwhere(valid_segments)
+    if not indexes.size:
+        return rotations
+
+    center = topology.optic_disc_center_xy
+    settings = topology.ring_settings
+    if settings is None:
+        radius_sq = _normalized_radius_squared(topology.spatial_shape, center)
+    else:
+        settings.set_image(topology.spatial_shape, center)
+        radius_sq = settings.radius_squared()
+    point_y, point_x = np.nonzero(topology.centerline)
+    point_labels = topology.labels[point_y, point_x]
+    branch_points = {}
+    for branch_index in np.unique(indexes[:, 1]):
+        on_branch = point_labels == topology.branch_ids[branch_index]
+        branch_points[branch_index] = point_y[on_branch], point_x[on_branch]
+
+    for annulus_index, branch_index in indexes:
+        branch_y, branch_x = branch_points[branch_index]
+        in_annulus = topology.annulus_masks[annulus_index, branch_y, branch_x]
+        tilt = _segment_tilt(branch_y[in_annulus], branch_x[in_annulus], center, radius_sq)
         if np.isfinite(tilt):
             rotations[annulus_index, branch_index] = np.float32(tilt + 90.0)
     return rotations
 
 
 def _segment_tilt(
-    segment_centerline: np.ndarray,
+    point_y: np.ndarray,
+    point_x: np.ndarray,
     optic_disc_center_xy: tuple[float, float],
+    radius_sq: np.ndarray,
 ) -> float:
-    point_y, point_x = np.nonzero(segment_centerline)
     if point_x.size < 2:
         return float("nan")
 
@@ -52,10 +67,7 @@ def _segment_tilt(
     if np.ptp(projections) < 1.0:
         return float("nan")
 
-    radii = _radius_grid(segment_centerline.shape, optic_disc_center_xy)[
-        point_y,
-        point_x,
-    ]
+    radii = np.sqrt(radius_sq[point_y, point_x])
     lower_projection, upper_projection = np.quantile(
         projections,
         (0.25, 0.75),
@@ -80,15 +92,3 @@ def _segment_tilt(
         if radial_alignment < 0.0:
             axis = -axis
     return float(np.degrees(np.arctan2(axis[1], axis[0])))
-
-
-def _radius_grid(
-    image_shape: tuple[int, int],
-    optic_disc_center_xy: tuple[float, float],
-) -> np.ndarray:
-    ny, nx = image_shape
-    center_x, center_y = optic_disc_center_xy
-    scale = np.float32(1.0 / max(image_half_diagonal(ny, nx), 1.0))
-    y = (np.arange(ny, dtype=np.float32)[:, None] - np.float32(center_y)) * scale
-    x = (np.arange(nx, dtype=np.float32)[None, :] - np.float32(center_x)) * scale
-    return np.sqrt(x**2 + y**2)

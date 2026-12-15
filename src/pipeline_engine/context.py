@@ -1,6 +1,6 @@
 """Pipeline context namespaces for inputs, runtime state, outputs, and run logs."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from contextvars import ContextVar
 from contextlib import contextmanager
@@ -15,7 +15,6 @@ from retinal_source_data import HolodopplerTiming
 from app_settings import (
     DEFAULT_VELOCITY_ESTIMATION_METHOD,
     UserSettings,
-    user_settings,
     selected_velocity_methods,
     VelocityEstimationMethod,
     validate_velocity_estimation_method,
@@ -35,10 +34,11 @@ _MANAGED_CONTEXT = ContextVar("eyeflow_managed_invocation", default=None)
 
 
 @contextmanager
-def managed_invocation(ctx):
+def managed_invocation(ctx: "PipelineContext") -> Iterator[None]:
     token = _MANAGED_CONTEXT.set((ctx, get_ident()))
     try:
-        yield
+        with ctx.settings.activate():
+            yield
     finally:
         _MANAGED_CONTEXT.reset(token)
 
@@ -172,7 +172,7 @@ class PipelineContext:
             ),
         )
         self.state = PipelineState(variables)
-        self.settings = (settings if settings is not None else user_settings).for_run()
+        self.settings = (settings if settings is not None else UserSettings.current()).for_run()
         # Pure, completed computations may be reused across execution variants.
         # This per-input memo is separate from transactional pipeline products:
         # callers own compatibility keys and must store only immutable successes.
@@ -252,12 +252,17 @@ class PipelineContext:
         if not self.can_defer_artifacts:
             raise RuntimeError("This context has no background artifact lifecycle.")
         label = f"{self.runtime.pipeline_name}:{name}"
+        stage_scope = None
+        variant = (self.execution_variant.name
+                   if self.execution_variant is not None and self.output.h5.processing_root else None)
         if self._dag_execution is not None and self._dag_execution.active_node:
-            label = f"{self.runtime.pipeline_name}/{self._dag_execution.active_node}:{name}"
-        if self.execution_variant is not None and self.output.h5.processing_root:
-            label += f" [{self.execution_variant.name}]"
+            stage = f"{self.runtime.pipeline_name}/{self._dag_execution.active_node}"
+            stage_scope = (stage, variant)
+            label = f"{stage}:{name}"
+        if variant is not None:
+            label += f" [{variant}]"
         job = self._background_artifacts.prepare(
-            label, self.output.manager, exporter, snapshotter, **kwargs,
+            label, self.output.manager, exporter, snapshotter, stage_scope=stage_scope, **kwargs,
         )
         self._pending_artifacts.append(job)
         self._artifact_jobs.append(job)

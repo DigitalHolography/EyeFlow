@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from calculations.blood_flow_velocity.signal_analysis.waveform import (
@@ -9,7 +10,7 @@ from calculations.blood_flow_velocity.signal_analysis.waveform import (
 )
 from calculations.vessel_segments.measurement import SegmentMeasurementSettings
 from data_manager import InvocationResource
-from pipeline_engine import ProductSpec, StageGraph, StageSpec
+from pipeline_engine import PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 from pipelines.topology_core.runner import prepared_topologies
 from pipelines.velocity.runner import cardiac_cycle_indexes
@@ -42,7 +43,7 @@ def _inputs(ctx):
 def _profiles(ctx):
     inputs, boundaries = ctx.dag.require("inputs")
     artery, vein = extract_spatial_gradient_segments(ctx, inputs, prepared_topologies(ctx),
-        profile_settings=SegmentMeasurementSettings(pixel_size_mm=inputs.holodoppler.pixel_pitch.isotropic_mm))
+        profile_settings=SegmentMeasurementSettings(pixel_size_mm=inputs.pixel_pitch.isotropic_mm))
     outputs = pack_spatial_gradient_profile_outputs(artery, vein, boundaries, index_base=0)
     products = SpatialGradientProducts(artery, vein, outputs)
     accepted = ctx.dag.handoff("profiles", products)
@@ -58,7 +59,7 @@ def _lumen_figures(ctx):
         return
     inputs, boundaries = ctx.dag.require("inputs")
     products = ctx.dag.require("profiles")
-    period = mean_period_seconds(boundaries, float(inputs.holodoppler.timing.dt_seconds))
+    period = mean_period_seconds(boundaries, float(inputs.timing.dt_seconds))
     for vessel, segments in (("Artery", products.artery_segments), ("Vein", products.vein_segments)):
         path = f"{SPATIAL_GRADIENT_METRICS_ROOT}/{vessel}/Transverse/Masked/tk/lumen_size"
         payload = products.outputs.get(path)
@@ -67,7 +68,7 @@ def _lumen_figures(ctx):
                                   vessel_name=vessel, period_seconds=period)
 
 
-def spatial_gradient_graph(*, options=()):
+def spatial_gradient_graph(*, options: Iterable[str] = ()) -> StageGraph:
     return StageGraph((
         StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),)),
         StageSpec("profiles", _profiles, requires=("inputs",),
@@ -76,7 +77,7 @@ def spatial_gradient_graph(*, options=()):
     ))
 
 
-def run_spatial_gradient_moment0(ctx):
+def run_spatial_gradient_moment0(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "spatial_gradient_moment0")
     return spatial_gradient_graph(options=ctx.options_for("spatial_gradient_moment0"))
 

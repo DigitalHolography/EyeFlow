@@ -1,6 +1,6 @@
 """Optional topology-aligned spatial-gradient profile pipeline."""
 
-from pipeline_engine import pipeline
+from pipeline_engine import PipelineContext, StageGraph, pipeline
 
 from .runner import run_spatial_gradient_moment0, spatial_gradient_graph
 
@@ -17,7 +17,7 @@ from .runner import run_spatial_gradient_moment0, spatial_gradient_graph
     graph_factory=spatial_gradient_graph,
     input_slot="both",
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     return run_spatial_gradient_moment0(ctx)
 
 

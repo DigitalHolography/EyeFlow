@@ -1,6 +1,6 @@
 """Gain-sensitive absolute waveform metric products."""
 
-from pipeline_engine import PipelineOption, pipeline
+from pipeline_engine import PipelineContext, PipelineOption, StageGraph, pipeline
 
 from .runner import run_absolute_waveform_metrics, absolute_waveform_graph
 
@@ -29,7 +29,7 @@ from .runner import run_absolute_waveform_metrics, absolute_waveform_graph
     graph_factory=absolute_waveform_graph,
     input_slot="both",
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     return run_absolute_waveform_metrics(ctx)
 
 

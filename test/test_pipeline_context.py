@@ -101,9 +101,9 @@ class PipelineContextTests(unittest.TestCase):
                 self.assertEqual(method, reopened.read_attrs("ProcessingMoments/later")[
                     "velocity_estimation_method"])
 
-                output.write("Segmentation/shared", [1], unit="pixel")
+                output.write("ImageFeatures/shared", [1], unit="pixel")
                 self.assertNotIn("velocity_estimation_method",
-                                 read_dataset_attrs(h5file["Segmentation/shared"]))
+                                 read_dataset_attrs(h5file["ImageFeatures/shared"]))
             self.assertEqual("doppler_moments", read_dataset_attrs(
                 h5file["ProcessingMoments/signal"])["velocity_estimation_method"])
             self.assertEqual("frequency_bands", read_dataset_attrs(

@@ -17,6 +17,10 @@ A `sample.holo` marker normally identifies these companions and output:
 <parent>/sample/sample_EF/h5/sample_EF.h5
 ```
 
+The marker may also live at `<parent>/sample/sample.holo`, alongside the HD
+and DV directories. If both directory levels contain companion folders, the
+conventional layout with the run directory next to the marker takes precedence.
+
 Optional HD and DV JSON sidecars live beside their `h5` directories. The
 preferred HDF5 filename wins; if absent, exactly one valid `.h5` or `.hdf5`
 file is accepted. Normal runs require both companions. Folder discovery also
@@ -67,8 +71,9 @@ calibration omits calibrated tables, metrics, and frequency figures while
 retaining available power spectra.
 
 Frame interval is `batch_stride / sampling_freq` seconds. The HD `pixel_pitch`
-JSON value is `[x, y]` in metres; consumers requiring isotropic pitch validate
-it before conversion.
+JSON value is `[x, y]` in metres and is exported to `/Meta/PixelPitchCamera_m`
+when available. EyeFlow requires approximately equal axis values when using
+the HD pitch for retinal measurements.
 
 ## DV source and spatial alignment
 
@@ -82,21 +87,40 @@ for vessel support; choroid mask uses nonzero. Missing or malformed optional
 sources have different policies: absence may skip a dependent product, while a
 present malformed source fails validation.
 
-When optic-disc geometry cannot be used, the canonical source creates a circle
-centered on the image with physical diameter 1.91 mm. This requires calibrated
-pixel pitch and disables vein measurement while retaining vein background
-support. `pipelines/vessel_inputs.py` owns that policy.
+The JSON setting `pixel_pitch_source` defaults to `"optic_disc"`. EyeFlow
+divides the 1.921 mm reference height by the disc height in pixels after
+alignment to the HD frame. A usable disc mask supplies its vertical span
+when the height is missing. Set the preference to `"hd"` to try the HD pitch
+first. EyeFlow uses the other source when the preferred source is missing.
+Physical vessel measurements use the scalar isotropic pitch written in metres
+to `/ImageFeatures/PixelPitchImage_m` with its source and any reference height.
+
+When DopplerView provides a center, width, and height, EyeFlow can reconstruct
+the ellipse for the published optic-disc mask and capillary gap support.
+Without usable disc geometry, EyeFlow uses the HD pitch for measurements
+and for the size of the centered 1.921 mm fallback circle. The centered
+fallback disables vein measurement while retaining vein background support.
+At least one pitch source is required.
 
 Calculations use native `(y, x)` masks alongside HD images. Output
 segmentation and 2-D maps flip Y once and transpose to EyeFlow's lower-left
 `(x, y)` frame. The output `dimDesc` records the published axes. Do not infer
 alignment from equal or swapped dimensions alone.
 
+Shared topology writes vessel neighborhoods for every velocity workflow.
+`/ImageFeatures/Artery/Mask/OuterNeighborhood` is the dilated artery mask XOR
+the artery mask. `/ImageFeatures/Artery/Mask/InnerNeighborhood` is the eroded
+artery mask XOR the artery mask. `/ImageFeatures/Vein/Mask/InnerNeighborhood`
+applies the same erosion rule to the vein mask. These masks use a 2-pixel disk
+and are stored as `uint8` 0/1 in the lower-left `(x, y)` frame. For both artery
+and vein, `png/masks/` contains native-orientation PNGs named
+`<stem>_outer_neighborhood_<vessel>.png` and `<stem>_inner_neighborhood_<vessel>.png`.
+
 ## Gap support and spectra
 
 `topology_core` can produce three gap masks:
 
-| Output under `/Segmentation/Gaps` | Meaning |
+| Output under `/ImageFeatures/Gaps` | Meaning |
 |---|---|
 | `Legacy` | Retinal/choroid vessel and optic-disc exclusion within the central cutoff |
 | `GapsFromM0ff` | White gaps after flat-field temporal median, contrast enhancement, bright-vessel threshold, and dilation |
@@ -163,9 +187,58 @@ publish velocity products. The two velocity estimators use different inputs:
   `band_ratio_frequency_scale_hz` calibration. Zero LF maps to zero; finite
   negative inputs are clamped only in the estimator.
 
-Both use the shared local-background difference and conversion to **physical
-velocity in mm/s**. Systole detection uses Doppler moments velocity for both
-workflows. A band-ratio-only run uses M0 and M2 for timing when available.
+Both use Telea to fill a mask derived from the vessel support and convert
+the signed RMS difference to **physical velocity in mm/s**. The Doppler
+moments workflow dilates the vessel support, and BandRatio erodes it. Both
+use a 2-pixel disk by default. Provenance records the mask operation and
+radius. Unfilled finite pixels retain their measured frequency. Vessel
+averages use the original measurement masks, so unfilled finite vessel
+pixels contribute zero to the corrected signal.
+
+Both workflows use `v = C * wavelength_m * delta_sigma_hz * 1000` in mm/s.
+The JSON setting `velocity_conversion_mode` defaults to `"default"` with
+`C = 8`. The `"experimental"` mode uses `C = 2 / NA`. Velocity provenance
+records the selected mode and the coefficient used.
+
+The shared `/ImageFeatures/Artery` and `/ImageFeatures/Vein` groups each store
+one `Inner_bkg` from BandRatio and one `Outer_bkg` from Doppler moments.
+These maps are available whenever the corresponding inputs yield a reconstruction.
+Each is a losslessly compressed float32 image in lower-left `(x, y)` order,
+with time-averaged reconstructed RMS frequency in Hz inside the corresponding
+vessel's footprint and NaN elsewhere.
+
+BandRatio scales each frame's unmasked background peak to 1000 for Telea,
+then restores Hz before checking the fill and computing velocity. This limits
+the effect of Telea's additive gradient term at sub-Hz input values.
+
+A debug log entry lists the zero-based indices of frames
+where Telea produced a non-finite background pixel or a filled pixel beyond
+the measured background range plus a tolerance. The range uses finite
+unmasked pixels from that frame, with 5% of its largest absolute value added
+as tolerance at each end. Repaired frames remain in the velocity summaries
+and timing analysis.
+
+When velocity analysis exports pulse figures, `f_bkg_map.png` shows the
+time-averaged background over the full field. `f_bkg_reconstructed_map.png`
+shows the same average in the filled region, where it has finite values.
+The full-field RMS frequency map `<stem>_f_map_<workflow>.png` has a grayscale
+colorbar in kHz saved as `<stem>_f_map_colorbar_<workflow>` in PNG and EPS.
+For each vessel, BandRatio writes
+`<stem>_seg_map_bkg_inner_neighborhood_bandratio_<vessel>.png` and Doppler
+moments writes `<stem>_seg_map_bkg_outer_neighborhood_moments_<vessel>.png`.
+The overlays are saved in `png/bandratio/` and mark the neighborhood in pure
+green. The vessel background maps and overlays fill the image frame without
+white padding.
+The BandRatio velocity histograms exclude each vessel's inner neighborhood
+from its analysis section for the standalone and combined figures, including
+GIFs. Sections with no remaining finite samples show empty histograms.
+Each workflow exports horizontal PNG and EPS colorbars for the artery and vein
+heatmaps as `<stem>_histogramVelocity{vessel}_colorbar_<workflow>`. A value of
+1 marks that vessel's largest bin count across the recording, and 0 marks an
+empty bin. The standalone and combined heatmaps use the same scale.
+
+Systole detection uses Doppler moments velocity for both workflows. A
+band-ratio-only run uses M0 and M2 for timing when available.
 If Doppler moments cannot provide detected boundaries, velocity analysis uses
 one full-record fallback cycle. Each workflow uses its own velocity signals
 for downstream analyses and writes to `/ProcessingMoments` or
@@ -174,6 +247,14 @@ vessel source. The workflows share segmentation and gap spectra. Legacy
 dimensionless velocity metadata is invalid.
 A failed method does not erase the other's accepted products; run status and
 failure attributes identify partial results.
+
+## Blood-volume rate
+
+BVR uses the effective pitch in `/ImageFeatures/PixelPitchImage_m` for vessel
+dimensions. By default, `bvr_vessel_size_correction` is false and all BVR
+methods compute `Q = v * pi * diameter_mm^2 / 4` in mm³/s. Setting it to true
+divides the velocity by `sqrt(diameter_mm / 0.08)` before computing flow.
+Total masked-edge BVR aggregates the selected model's values.
 
 ## Output and serialization
 
@@ -185,11 +266,15 @@ line when finite phases are available.
 `EyeFlowOutputPaths.active()` in `schema/eyeflow_output.py` owns current HDF5
 paths. The primary file is `h5/<stem>_EF.h5` under `<stem>_EF/`. Major roots are
 `/ProcessingMoments`, `/ProcessingBandRatio`, `/ProcessingSpectrograms`,
-`/ProcessingWidth`, `/Segmentation`, and `/Meta`. Every artifact basename starts
+`/ProcessingWidth`, `/ImageFeatures`, and `/Meta`. Application versions are
+stored as scalar JSON at `/Meta/AppVersions`. Every artifact basename starts
 with `<stem>_`; the shared naming helper applies this once. Type directories
-(`png`, `eps`, `avi`, `mp4`, `pdf`, `html`) are created when used. Reports and figures
+(`png`, `gif`, `eps`, `avi`, `mp4`, `pdf`, `html`) are created when used. Reports and figures
 are selected by their producing pipelines; use their code for current page
 layout and artifact lists.
+Workflow-specific PNG, EPS, and GIF filenames include `_moments` or
+`_bandratio` before the extension. Neighborhood overlay PNGs append the
+vessel name after the workflow.
 
 The `temporal_aggregations` pipeline is enabled by default and writes three
 PNGs per HoloDoppler image video under `png/temporal_aggregations/<dataset>/`.

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_FOLDERS
 from input_output.writers.png import FigureArtifactWriter as FigureWriter
 
 from .common import (
@@ -41,6 +42,19 @@ def _export_frequency_maps(
             label="background RMS frequency (kHz)",
         )
     )
+    reconstruction_mask = maps.background_reconstruction_mask
+    if reconstruction_mask is not None and np.any(reconstruction_mask & np.isfinite(f_bkg_avg)):
+        paths.append(
+            _image_map(
+                writer,
+                f_bkg_avg,
+                "f_bkg_reconstructed_map.png",
+                cmap="gray",
+                colorbar=True,
+                label="Reconstructed background (kHz)",
+                mask=reconstruction_mask,
+            )
+        )
     paths.extend(
         _heatmap_with_colorbar(
             writer,
@@ -81,23 +95,39 @@ def _export_frequency_maps(
             writer,
             f_avg,
             "f_map.png",
-            "f_colorBar.png",
+            "f_map_colorbar.png",
             cmap="gray",
             label="RMS frequency (kHz)",
+            colorbar_pair=True,
         )
     )
     background = f_avg if ctx.moment0ff_average is None else ctx.moment0ff_average
+    masks = ctx.vessel_neighborhoods
+    method = ctx.velocity_semantics.method
+    side = "inner" if method == "frequency_bands" else "outer"
     for vessel, mask, color in (
         ("artery", ctx.artery_mask, "red"),
         ("vein", ctx.vein_mask, "blue"),
     ):
+        cmap = _matlab_vessel_colormap(vessel)
         artifact_paths = _mask_background_map(
             writer, background, mask, f"{vessel}_seg_map_bkg.png",
-            color=color, cmap=_matlab_vessel_colormap(vessel), values=velocity_values,
+            color=color, cmap=cmap, values=velocity_values, borderless=True,
         )
         paths.extend(artifact_paths)
         writer.register_artifact(
             "vessel_map", vessel,
             next(path for path in artifact_paths if path.suffix.lower() == ".png"),
         )
+        if masks is not None:
+            workflow = VELOCITY_WORKFLOW_FOLDERS[method]
+            manager = writer.output.manager.for_artifact_namespace(
+                VELOCITY_WORKFLOW_FOLDERS["frequency_bands"], suffix=f"{workflow}_{vessel}",
+            )
+            paths.extend(_mask_background_map(
+                FigureWriter(manager, writer.stem), background, mask,
+                f"seg_map_bkg_{side}_neighborhood.png",
+                color=color, cmap=cmap, values=velocity_values, borderless=True,
+                neighborhood=getattr(masks, f"{vessel}_{side}"),
+            ))
     return paths

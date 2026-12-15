@@ -1,5 +1,5 @@
 import numpy as np
-from pipeline_engine import pipeline, resolve_holodoppler_timing, with_attrs
+from pipeline_engine import PipelineContext, pipeline, resolve_holodoppler_timing, with_attrs
 
 
 HD_EXAMPLE_DATASET_PATH = "moment0"
@@ -26,7 +26,7 @@ def _numeric_dataset_summary(values) -> tuple[np.float32, np.int32]:
     input_slot="both",
     visibility="hidden",
 )
-def run(ctx) -> None:
+def run(ctx: PipelineContext) -> None:
     """
     Minimal example for consuming both input files.
 

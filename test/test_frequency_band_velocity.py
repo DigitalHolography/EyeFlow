@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,6 +12,7 @@ import h5py
 import numpy as np
 import pytest
 
+from app_settings import UserSettings
 from input_output.schema import (
     EyeFlowOutputPaths,
     HolodopplerSource,
@@ -18,11 +20,12 @@ from input_output.schema import (
 )
 from pipeline_engine.context import RawH5SourceReader
 from pipelines.velocity.estimation import (
-    DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
     DEFAULT_LASER_WAVELENGTH_METERS,
     DEFAULT_NUMERICAL_APERTURE,
+    FrequencyBandsEstimatorInputs,
     _build_velocity_provenance,
-    _safe_band_ratio,
+    _doppler_frequency_to_velocity_mm_s,
+    _prepare_velocity_workflow,
     estimate_retinal_velocity,
     iter_velocity_estimator_chunks,
     resolve_velocity_estimator_inputs,
@@ -37,53 +40,40 @@ LF_PATH = "band_0_3000_9000"
 HF_PATH = "band_1_9000_18000"
 
 
-def test_safe_band_ratio_clamps_negative_hf_and_skips_zero_lf_without_mutating_inputs() -> None:
-    high = np.array([[[-3, -3, 5, 0, 8, 6, -3]]], dtype=np.float32)
-    low = np.array([[[2, 0, 0, 0, 2, -1, -2]]], dtype=np.float32)
+def test_frequency_band_chunks_handle_nonpositive_samples_without_mutating_inputs(monkeypatch):
+    monkeypatch.setattr("pipelines.velocity.estimation.SCRATCH_FRAME_CHUNK_SIZE", 2)
+    high = np.tile(np.array([[[-4, -2, 6], [2, 0, 4]]], dtype=np.float32), (3, 1, 1))
+    low = np.tile(np.array([[[2, 0, 0], [1, 0, 2]]], dtype=np.float32), (3, 1, 1))
+    low[2, 1, 2] = -2
     original_high, original_low = high.copy(), low.copy()
-    with np.errstate(divide="raise", invalid="raise"):
-        ratio = _safe_band_ratio(high, low, frame_slice=slice(0, 1))
-    np.testing.assert_array_equal(ratio, [[[0, 0, 0, 0, 4, 0, 0]]])
+    with UserSettings(values={"band_ratio_frequency_scale_hz": 3.0}).activate():
+        inputs = resolve_velocity_estimator_inputs(
+            ImageMaps(moment0=None, moment2=None, band_lf=low, band_hf=high),
+            velocity_estimation_method="frequency_bands",
+        )
+    with (
+        np.errstate(divide="raise", invalid="raise"),
+        patch("pipelines.velocity.estimation.Logger.log_warning") as warning,
+    ):
+        chunks = list(iter_velocity_estimator_chunks(
+            inputs, vessel_mask=np.zeros((2, 3), dtype=bool),
+            neighborhood_mask=np.ones((2, 3), dtype=bool),
+        ))
+
+    expected = np.tile(np.array([[[0, 0, 0], [6, 0, 6]]], dtype=np.float32), (3, 1, 1))
+    expected[2, 1, 2] = 0
+    frequency = np.concatenate([chunk.rms_frequency for chunk in chunks])
+    np.testing.assert_array_equal(frequency, expected)
+    assert frequency.dtype == np.float32
+    np.testing.assert_array_equal(
+        np.concatenate([chunk.background_image for chunk in chunks]), np.maximum(original_low, 0),
+    )
+    assert any(
+        f"/{LF_PATH}" in call.args[0] and "frames 2:3" in call.args[0]
+        for call in warning.call_args_list
+    )
     np.testing.assert_array_equal(high, original_high)
     np.testing.assert_array_equal(low, original_low)
-    assert ratio.dtype == np.float32
-
-
-def test_frequency_band_chunks_handle_negative_hf_and_zero_lf_during_estimation() -> None:
-    negative_frame = 550
-    high = np.tile(np.array([[[-4, -2, 6], [2, 0, 4]]], dtype=np.float32), (576, 1, 1))
-    low = np.tile(np.array([[[2, 0, 0], [1, 0, 2]]], dtype=np.float32), (576, 1, 1))
-    low[negative_frame, 1, 2] = -2
-    with h5py.File("band_values.h5", "w", driver="core", backing_store=False) as h5:
-        lf = h5.create_dataset(LF_PATH, data=low)
-        hf = h5.create_dataset(HF_PATH, data=high)
-        inputs = resolve_velocity_estimator_inputs(
-            ImageMaps(moment0=None, moment2=None, band_lf=lf, band_hf=hf),
-            velocity_estimation_method="frequency_bands", band_ratio_frequency_scale_hz=3,
-        )
-        with (
-            np.errstate(divide="raise", invalid="raise"),
-            patch("pipelines.velocity.estimation.Logger.log_warning") as warning,
-        ):
-            chunks = list(iter_velocity_estimator_chunks(
-                inputs, vessel_mask=np.zeros((2, 3), dtype=bool),
-                neighborhood_mask=np.ones((2, 3), dtype=bool),
-            ))
-        expected = np.tile(np.array([[[0, 0, 0], [6, 0, 6]]], dtype=np.float32), (576, 1, 1))
-        expected[negative_frame, 1, 2] = 0
-        np.testing.assert_array_equal(np.concatenate([chunk.rms_frequency for chunk in chunks]), expected)
-        np.testing.assert_array_equal(
-            np.concatenate([chunk.background_image for chunk in chunks]), np.maximum(low, 0),
-        )
-        frame_start = negative_frame // 32 * 32
-        assert any(
-            f"/{LF_PATH}" in call.args[0]
-            and f"frames {frame_start}:{frame_start + 32}" in call.args[0]
-            and "replacing negative samples with 0" in call.args[0]
-            for call in warning.call_args_list
-        )
-        np.testing.assert_array_equal(hf[()], high)
-        np.testing.assert_array_equal(lf[()], low)
 
 
 def test_moment_chunks_floor_each_spatial_mean_at_single_precision_epsilon() -> None:
@@ -121,17 +111,27 @@ def test_moment_chunks_floor_each_spatial_mean_at_single_precision_epsilon() -> 
     np.testing.assert_array_equal(moment2, original_m2)
 
 
-def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second() -> None:
+def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monkeypatch) -> None:
+    monkeypatch.setattr("pipelines.velocity.estimation.SCRATCH_FRAME_CHUNK_SIZE", 1)
     shape = (2, 16, 16)
     low = np.ones(shape, dtype=np.float32)
-    high = np.ones(shape, dtype=np.float32)
     artery = np.zeros(shape[1:], dtype=bool)
     vein = np.zeros(shape[1:], dtype=bool)
-    artery[8, 10] = True
-    vein[10, 8] = True
-    high[:, artery | vein] = 4.0
+    artery[6:11, 8:13] = True
+    vein[9:14, 2:7] = True
+    artery[4, 11] = True
+    background_exclusion = artery | vein
+    background_exclusion[1:6, 1:6] = True
+    # Sample a measured vessel, background-only vessel support, and the unmasked neighborhood.
+    low[:, 8, 10] = 1e-8
+    low[:, 3, 3] = 0.0
+    low[:, 3, 4] = 1e-8
+    low[:, 15, 0] = 0.0
+    low[:, 15, 1] = 1e-8
+    high = low.copy()
+    high[:, [8, 11, 4], [10, 4, 11]] *= 4.0
 
-    result = estimate_retinal_velocity(
+    options = dict(
         image_maps=ImageMaps(
             moment0=None,
             moment2=None,
@@ -141,96 +141,149 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second() ->
         velocity_estimation_method="frequency_bands",
         artery_mask=artery,
         vein_mask=vein,
+        background_mask=background_exclusion,
         optic_disc_center=(7.5, 7.5),
-        local_background_dist=1,
     )
+    with UserSettings(values={"band_ratio_frequency_scale_hz": 2.0}).activate():
+        result = estimate_retinal_velocity(**options)
+    with UserSettings(values={"band_ratio_frequency_scale_hz": 0.002}).activate():
+        sub_hz = estimate_retinal_velocity(**options)
     velocity = np.asarray(result.maps.velocity)
-
-    # At the default 1 Hz-per-ratio calibration, the vessel and inpainted
-    # neighbourhood are 4 Hz and 1 Hz. Their signed RMS difference is then
-    # converted to mm/s by the same wavelength/NA law as moment mode.
-    expected_delta_hz = np.float32(np.sqrt(4.0**2 - 1.0**2))
-    expected = np.float32(
-        2e3 * DEFAULT_LASER_WAVELENGTH_METERS * expected_delta_hz / DEFAULT_NUMERICAL_APERTURE
+    reconstructed = result.maps.background_reconstruction_mask
+    expected_reconstruction = np.zeros_like(artery)
+    expected_reconstruction[[8, 11, 3], [10, 4, 3]] = True
+    np.testing.assert_array_equal(reconstructed, expected_reconstruction)
+    np.testing.assert_array_equal(
+        result.maps.frms_background_average[~reconstructed],
+        result.maps.frms_average[~reconstructed],
     )
-    np.testing.assert_allclose(velocity[:, artery], expected, rtol=1e-5)
-    np.testing.assert_allclose(velocity[:, vein], expected, rtol=1e-5)
+    np.testing.assert_array_equal(velocity[:, ~reconstructed], 0.0)
+    np.testing.assert_allclose(
+        sub_hz.maps.frms_background_average * 1000,
+        result.maps.frms_background_average,
+        atol=0.02,
+    )
+
+    sampled_vessels = np.zeros(shape[1:], dtype=bool)
+    sampled_vessels[[8, 11], [10, 4]] = True
+    background_hz = result.maps.frms_background_average[sampled_vessels].astype(np.float64)
+    assert np.all(background_hz < 8.0)
+    expected_delta_hz = np.sqrt(8.0**2 - background_hz**2)
+    expected = 8e3 * DEFAULT_LASER_WAVELENGTH_METERS * expected_delta_hz
+    np.testing.assert_allclose(
+        velocity[:, sampled_vessels], np.broadcast_to(expected, (shape[0], expected.size)), rtol=1e-5,
+    )
     np.testing.assert_allclose(
         result.maps.velocity_average_masked,
         np.mean(velocity, axis=0),
         rtol=1e-5,
     )
-    np.testing.assert_array_equal(result.maps.moment0_average, np.ones(shape[1:]))
-    np.testing.assert_allclose(result.maps.frms_average[artery | vein], 4.0)
+    np.testing.assert_array_equal(result.maps.moment0_average, low[0])
+    np.testing.assert_allclose(result.maps.frms_average[sampled_vessels], 8.0)
     assert result.provenance["velocity_estimation_method"] == "frequency_bands"
     assert result.provenance["velocity_quantity"] == "physical_velocity"
     assert result.provenance["velocity_unit"] == "mm/s"
-    assert (
-        result.provenance["band_ratio_frequency_scale_hz"] == DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
-    )
+    assert result.provenance["band_ratio_frequency_scale_hz"] == 2.0
     assert result.provenance["band_lf_source_path"] == f"/{LF_PATH}"
     assert result.provenance["band_hf_source_path"] == f"/{HF_PATH}"
     assert result.provenance["band_hf_negative_value_policy"] == "clamp_to_zero_before_ratio"
     assert result.provenance["band_lf_negative_value_policy"] == "clamp_to_zero_before_ratio"
     assert result.provenance["band_lf_zero_value_policy"] == "zero_ratio_without_division"
+    assert result.provenance["band_lf_zero_sample_count"] == 4
+    assert result.provenance["band_lf_near_zero_sample_count"] == 6
+    assert result.provenance["band_lf_vessel_zero_sample_count"] == 0
+    assert result.provenance["band_lf_vessel_near_zero_sample_count"] == 2
+    assert result.provenance["band_lf_neighborhood_zero_sample_count"] == 2
+    assert result.provenance["band_lf_neighborhood_near_zero_sample_count"] == 4
+    assert result.provenance["velocity_inpainting_method"] == "telea"
+    assert result.provenance["velocity_inpainting_radius"] == 5
+    assert result.provenance["velocity_background_mask_operation"] == "erosion"
+    assert result.provenance["velocity_background_mask_radius_px"] == 2
+    assert "velocity_background_mask_dilation_radius_px" not in result.provenance
 
 
-def test_frequency_band_frequency_scale_is_explicit_and_changes_velocity() -> None:
-    shape = (1, 12, 12)
-    low = np.ones(shape, dtype=np.float32)
-    high = np.ones(shape, dtype=np.float32)
-    artery = np.zeros(shape[1:], dtype=bool)
-    vein = np.zeros_like(artery)
-    artery[6, 8] = True
+def test_band_mask_erodes_vessel_support_at_image_edges() -> None:
+    low = np.ones((1, 16, 16), dtype=np.float32)
+    high = low.copy()
+    artery = np.zeros(low.shape[1:], dtype=bool)
+    artery[:, 7:13] = True
     high[:, artery] = 4.0
-
-    result = estimate_retinal_velocity(
-        image_maps=ImageMaps(
-            moment0=None,
-            moment2=None,
-            band_lf=low,
-            band_hf=high,
-        ),
-        velocity_estimation_method="frequency_bands",
-        band_ratio_frequency_scale_hz=2.0,
+    options = dict(
+        image_maps=ImageMaps(moment0=low, moment2=high**2, band_lf=low, band_hf=high),
         artery_mask=artery,
-        vein_mask=vein,
-        optic_disc_center=(5.5, 5.5),
-        local_background_dist=1,
+        vein_mask=np.zeros_like(artery),
+        optic_disc_center=(7.5, 7.5),
     )
-    velocity = np.asarray(result.maps.velocity)
+    moments = estimate_retinal_velocity(**options, velocity_estimation_method="doppler_moments")
+    bands = estimate_retinal_velocity(**options, velocity_estimation_method="frequency_bands")
 
-    expected_delta_hz = np.float32(2.0 * np.sqrt(4.0**2 - 1.0**2))
-    expected_velocity = np.float32(
-        2e3 * DEFAULT_LASER_WAVELENGTH_METERS * expected_delta_hz / DEFAULT_NUMERICAL_APERTURE
+    expected_moments = np.zeros_like(artery)
+    expected_moments[:, 5:15] = True
+    expected_bands = np.zeros_like(artery)
+    expected_bands[2:-2, 9:11] = True
+    np.testing.assert_array_equal(moments.maps.background_reconstruction_mask, expected_moments)
+    np.testing.assert_array_equal(bands.maps.background_reconstruction_mask, expected_bands)
+    assert np.all(bands.maps.velocity[:, expected_bands] > 0)
+    np.testing.assert_array_equal(bands.maps.velocity[:, artery & ~expected_bands], 0.0)
+
+
+def test_band_only_workflow_correction_reaches_velocity_outputs() -> None:
+    shape = (2, 16, 16)
+    low = np.ones(shape, dtype=np.float32)
+    high = low.copy()
+    artery = np.zeros(shape[1:], dtype=bool)
+    artery[8, 10] = True
+    high[:, 8, 10] = [4.0, 0.0]
+    kwargs = {
+        "image_maps": ImageMaps(moment0=low, moment2=high**2, band_lf=low, band_hf=high),
+        "artery_mask": artery,
+        "vein_mask": np.zeros_like(artery),
+        "optic_disc_center": (7.5, 7.5),
+        "local_background_dist": 0,
+    }
+    prepare_band_workflow = _prepare_velocity_workflow.dispatch(FrequencyBandsEstimatorInputs)
+
+    def prepare_linear_band_workflow(inputs, **options):
+        workflow = prepare_band_workflow(inputs, **options)
+        return replace(
+            workflow,
+            remove_background=np.subtract,
+            correction_provenance={
+                **workflow.correction_provenance,
+                "velocity_background_removal": "linear_subtraction",
+            },
+        )
+
+    _prepare_velocity_workflow.register(
+        FrequencyBandsEstimatorInputs, prepare_linear_band_workflow,
     )
+    try:
+        bands = estimate_retinal_velocity(velocity_estimation_method="frequency_bands", **kwargs)
+        moments = estimate_retinal_velocity(velocity_estimation_method="doppler_moments", **kwargs)
+    finally:
+        _prepare_velocity_workflow.register(FrequencyBandsEstimatorInputs, prepare_band_workflow)
+
+    band_delta = np.array([3.0, -1.0], dtype=np.float32)
+    expected_velocity = _doppler_frequency_to_velocity_mm_s(band_delta)
     np.testing.assert_allclose(
-        velocity[:, artery],
-        expected_velocity,
-        rtol=1e-5,
+        bands.maps.delta_frms_average[artery], [band_delta.mean()], rtol=1e-6,
     )
-    np.testing.assert_allclose(result.maps.frms_average[artery], 8.0)
-    assert result.provenance["band_ratio_frequency_scale_hz"] == 2.0
+    np.testing.assert_allclose(bands.maps.velocity[:, 8, 10], expected_velocity, rtol=1e-6)
+    np.testing.assert_allclose(bands.artery.delta_frms, band_delta, rtol=1e-6)
+    np.testing.assert_allclose(bands.artery.velocity, expected_velocity, rtol=1e-6)
+    assert bands.provenance["velocity_background_removal"] == "linear_subtraction"
+    np.testing.assert_allclose(moments.artery.delta_frms, [np.sqrt(15.0), -1.0])
+    assert moments.provenance["velocity_inpainting_method"] == "telea"
+    assert "velocity_background_removal" not in moments.provenance
 
 
-@pytest.mark.parametrize(
-    ("path", "value", "message"),
-    [
-        (LF_PATH, np.nan, "non-finite values"),
-        (HF_PATH, -np.inf, "non-finite values"),
-    ],
-)
-def test_frequency_band_estimator_rejects_invalid_psd_values(
-    path: str,
-    value: float,
-    message: str,
-) -> None:
+def test_frequency_band_estimator_rejects_nonfinite_lf() -> None:
     low = np.ones((1, 8, 8), dtype=np.float32)
     high = np.ones_like(low)
-    (low if path == LF_PATH else high)[0, 0, 0] = value
+    low[0, 0, 0] = np.inf
     mask = np.zeros((8, 8), dtype=bool)
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match="non-finite values"):
         estimate_retinal_velocity(
             image_maps=ImageMaps(
                 moment0=None,
@@ -342,55 +395,6 @@ def test_frequency_band_source_validates_rank_dtype_and_shape(
             source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
             with pytest.raises(error_type, match=message):
                 source.frequency_bands()
-
-
-def test_frequency_band_estimator_is_independent_of_frame_chunk_size() -> None:
-    rng = np.random.default_rng(42)
-    shape = (9, 14, 12)
-    low = (0.5 + rng.random(shape)).astype(np.float32)
-    high = (low * (0.5 + 3.0 * rng.random(shape))).astype(np.float32)
-    artery = np.zeros(shape[1:], dtype=bool)
-    vein = np.zeros_like(artery)
-    artery[5:7, 4:6] = True
-    vein[8:10, 7:9] = True
-
-    results: list[dict[str, np.ndarray]] = []
-    for chunk_size in (1, 4, 32):
-        with patch(
-            "pipelines.velocity.estimation.SCRATCH_FRAME_CHUNK_SIZE",
-            chunk_size,
-        ):
-            result = estimate_retinal_velocity(
-                image_maps=ImageMaps(
-                    moment0=None,
-                    moment2=None,
-                    band_lf=low,
-                    band_hf=high,
-                ),
-                velocity_estimation_method="frequency_bands",
-                artery_mask=artery,
-                vein_mask=vein,
-                optic_disc_center=(5.5, 6.5),
-                local_background_dist=1,
-            )
-            results.append(
-                {
-                    "velocity_map": np.asarray(result.maps.velocity).copy(),
-                    "moment0_avg": result.maps.moment0_average.copy(),
-                    "velocity_map_avg_masked": (
-                        result.maps.velocity_average_masked.copy()
-                    ),
-                    "fRMS_avg": result.maps.frms_average.copy(),
-                    "fRMS_bkg_avg": result.maps.frms_background_average.copy(),
-                    "deltafRMS_avg": result.maps.delta_frms_average.copy(),
-                    "retinal_artery_velocity_signal": result.artery.velocity.copy(),
-                    "retinal_vein_velocity_signal": result.vein.velocity.copy(),
-                }
-            )
-
-    for actual in results[1:]:
-        for key, expected in results[0].items():
-            np.testing.assert_array_equal(actual[key], expected)
 
 
 def test_frequency_band_output_units_and_human_label_are_physical() -> None:

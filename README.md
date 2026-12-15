@@ -60,18 +60,24 @@ own HD/DV companions and writes its results beside that run by default.
 
 In the GUI, drag and drop multiple `.holo` files and/or folders. Folders are
 searched recursively, and overlapping selections are deduplicated. **Add files /
-list** opens the standard Windows multi-file dialog. **Add folder** opens the
-native folder dialog: double-click folders to browse, or select a folder and
-confirm it to include all `.holo` files below it. Both actions add to the current
-selection, so files and folders from different directories/drives can coexist.
+list** opens the standard Windows multi-file dialog. **Add folders** opens the
+native folder dialog. Folder scans include `.holo` files that have a matching
+run directory. Both actions add to the current selection, so files and folders
+from different directories/drives can coexist.
 Repeat either action to add more inputs; **Clear** starts over. Selecting a
 `.txt` list replaces the current selection, and adding files/folders replaces
 a previously selected text list.
 
+EyeFlow checks selected acquisitions in the background and updates the HD and
+DV counts as it goes. If you click **Run** while discovery is still in progress,
+you can proceed with the acquisitions that already have both companions or
+cancel the run and keep scanning. Acquisitions with unresolved inputs are
+skipped and reported in the run log.
+
 Folder discovery also works without `.holo` files. Select a run directory such
 as `sample/`, or a parent containing several runs, provided each run directory
 contains matching `sample_HD/` and `sample_DV/` subdirectories. Existing
-`sample_EF/` and `sample_AE/` folders are optional. This works with **Add folder**,
+`sample_EF/` and `sample_AE/` folders are optional. This works with **Add folders**,
 drag-and-drop, and CLI folder inputs. HD/DV HDF5 files are validated as usual;
 no placeholder `.holo` file is created. Mixed marker and folder selections are
 deduplicated, and results remain under `sample/sample_EF/` by default.
@@ -86,6 +92,10 @@ sample/
   sample_HD/h5/sample_HD_output.h5
   sample_DV/h5/sample_DV.h5
 ```
+
+`sample.holo` can also sit inside `sample/` alongside `sample_HD/` and
+`sample_DV/`. Selecting either the file or its run folder finds the same
+acquisition.
 
 Normal runs require both companions. HD volumes use `(frame, y, x)` axes. DV
 provides `(y, x)` artery and vein masks under
@@ -111,7 +121,7 @@ Velocity runs attempt the methods selected in settings (both by default):
 
 Cardiac cycles are detected independently after each estimate, from physical
 background-corrected velocity in `mm/s`. Each workflow uses its own timing
-and shared `/Segmentation` geometry. Selected downstream products are
+and shared `/ImageFeatures` geometry. Selected downstream products are
 recalculated for each successful method. Velocity-derived image and video
 artifacts use separate `moments/` and `bandratio/` folders; reports follow
 their own pipeline-specific paths.
@@ -152,7 +162,7 @@ add their own dependencies.
 
 For `sample.holo`, EyeFlow owns `sample/sample_EF/`. A new attempt replaces an
 existing directory before running. The primary result is
-`sample_EF/h5/sample_EF.h5`; artifact directories such as `png`, `avi`, `eps`,
+`sample_EF/h5/sample_EF.h5`; artifact directories such as `png`, `gif`, `avi`, `eps`,
 `pdf`, and `html` are created when needed. The output HDF5 records source files,
 selected targets, resolved execution order/options, version data, and velocity
 semantics.
@@ -162,6 +172,19 @@ Artifact filenames use the acquisition prefix, for example
 avoid adding the prefix twice. To rename artifacts in existing result folders,
 run `python scripts/migrate_artifacts.py path\to\results --dry-run`
 to inspect the changes, then omit `--dry-run` to apply them.
+
+Enable **Velocity flow GIFs** under **Velocity analysis** to export four
+synchronized animations per successful velocity workflow. For CLI runs,
+enable `pipeline_options.velocity_analysis.velocity_flow_gifs` in the JSON
+settings. The files are `v_map.gif`, `histogramVelocityartery.gif`,
+`histogramVelocityvein.gif`, and `AVGflowVideoCombined.gif`, each prefixed
+with the acquisition stem in `gif/moments/` or `gif/bandratio/`.
+
+Each animation spans the recording. The histograms show the distribution of
+signed velocity within the analysis annulus at the displayed time. The map
+uses the same vessel colors as `v_map.png` and a fixed velocity magnitude
+scale. Faster recordings are sampled for GIF playback with acquisition-based
+timing.
 
 Major result families include continuous and per-beat velocity, heartbeat,
 topology/segmentation, cross-section profiles, waveform metrics, spatial-gradient

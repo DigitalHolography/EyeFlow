@@ -68,10 +68,11 @@ and keeps validated settings and pipeline selections in memory. Call `save()`
 to persist edits and `reload()` to read external changes. Import validates and
 persists a replacement before updating existing views. `AppSettingsStore`
 owns JSON persistence and validation. Each run captures a settings snapshot
-and passes it to pipeline contexts and workers. `velocity_estimation_method` selects
+and sends it to spawned workers. `UserSettings.current()` provides that snapshot
+to the coordinator and pipelines. `velocity_estimation_method` selects
 `doppler_moments`, `bandratio`, or `both` (default). The legacy
-`frequency_bands` value is accepted as a setting alias. Calibration passes
-through the run spec to the velocity context. The GUI has no method selector.
+`frequency_bands` value is accepted as a setting alias. The GUI has no method
+selector.
 
 The coordinator opens HD/DV inputs, stages requested datasets in local read-only
 storage, accepts pipeline products, and writes the final HDF5 locally before

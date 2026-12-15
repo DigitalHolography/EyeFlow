@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import h5py
 import numpy as np
@@ -16,7 +17,7 @@ from runtime_process_fixtures import PROCESS_DESCRIPTOR
 
 from input_output.output_manager import OutputManager, OutputType
 from input_output.runs.layout import HoloRunLayout
-from pipeline_engine.planning.base import PipelineDescriptor
+from pipeline_engine.planning.base import ExecutionVariant, PipelineDescriptor
 from pipeline_engine.io.input.service import InputService, InputPolicy
 from pipeline_engine.output.output_model import OutputModel
 from pipeline_engine.resources import ResourceBudget
@@ -79,31 +80,50 @@ def test_prefetch_eligibility_agrees_with_dependency_dispatch_and_transitive_ski
 @pytest.mark.parametrize("variant", [False, True])
 def test_coordinator_dependency_dispatch_uses_the_prefetch_availability_policy(monkeypatch, producer_status, variant):
     from pipeline_engine.execution import runtime
+    from pipeline_engine.execution.invocation import InvocationEnvironment, PipelineInvocation
     from pipeline_engine.execution.protocol import InvocationOutcome
+    from pipeline_engine.execution.suspension import run_to_completion
 
     calls = []
-    monkeypatch.setattr(runtime, "_run_pipeline_descriptor", lambda pipeline, **kwargs:
-                        calls.append(pipeline.name) or InvocationOutcome(pipeline.name))
+
+    def run_pipeline(pipeline, invocation):
+        calls.append(pipeline.name)
+        yield from ()
+        return InvocationOutcome(pipeline.name)
+
+    monkeypatch.setattr(runtime, "_pipeline_steps", run_pipeline)
     pipeline = descriptor("consumer", lambda ctx: None, ("producer",), run_once=True)
     status = runtime._ExecutionStatus(shared_status={"producer": producer_status})
     executor = SimpleNamespace(
         invocation_id=lambda pipeline, *args: pipeline.name,
-        product_inputs=lambda *args: {},
-        acceptance=SimpleNamespace(finalize=lambda *args: None),
+        product_inputs=lambda *args, **kwargs: {},
+        acceptance=SimpleNamespace(accept_local=lambda *args: None, finalize=lambda *args: None),
     )
-    artifacts = SimpleNamespace(failures={})
+    invocation = PipelineInvocation(
+        environment=Mock(spec=InvocationEnvironment, background_artifacts=None),
+        output_manager=Mock(spec=OutputManager),
+        variables={},
+    )
     if variant:
-        status.execution_variants = [SimpleNamespace(
-            name="moments", state={}, output_namespace="ProcessingMoments", artifact_namespace="moments", provenance={},
+        status.execution_variants = [ExecutionVariant(
+            name="moments", state={}, output_namespace="ProcessingMoments",
+            artifact_namespace="moments", provenance={}, artifact_suffix="moments",
         )]
         # A branch failure overrides a successful shared ancestor.
         status.shared_status["producer"] = "succeeded"
         status.branch_status["moments"] = {"producer": producer_status}
-        arguments = {"variables": {}, "output_manager": SimpleNamespace(for_artifact_namespace=lambda name: None)}
-        succeeded = runtime._run_variant_pipeline(pipeline, ("producer",), arguments, status, executor, artifacts)
+        succeeded = run_to_completion(runtime._run_variant_pipeline(
+            pipeline, ("producer",), invocation, status, executor,
+        ))
+        if succeeded:
+            invocation.output_manager.for_artifact_namespace.assert_called_once_with(
+                "moments", suffix="moments",
+            )
         outcomes = status.branch_status["moments"]
     else:
-        succeeded = runtime._run_shared_pipeline(pipeline, ("producer",), {}, None, status, executor, artifacts)
+        succeeded = run_to_completion(runtime._run_shared_pipeline(
+            pipeline, ("producer",), invocation, None, status, executor,
+        ))
         outcomes = status.shared_status
     assert succeeded == (producer_status == "succeeded")
     assert calls == (["consumer"] if succeeded else [])

@@ -52,6 +52,13 @@ producers and consumers before changing a contract.
 - Scientific changes must preserve defined NaN, boundary, axis, unit, and sign
   behavior unless the contract itself is intentionally changed.
 
+## Python code style
+
+Annotate function parameters, return values, and data structures wherever
+practical. Use `TYPE_CHECKING` and postponed annotations for type-only imports
+that would create a runtime cycle. Omit an annotation if it still requires a
+circular import.
+
 ## Documentation and instruction maintenance
 
 Update `docs/` only for a material change to user workflow, architecture,

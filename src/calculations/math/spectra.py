@@ -9,13 +9,16 @@ Shannon entropy subsequently uses probabilities and is expressed in bits.
 from __future__ import annotations
 
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 from scipy.integrate import trapezoid
 from scipy.special import xlogy
 
 PERCENTILES = np.arange(101, dtype=np.float64)
 
 
-def interval_area(values, lower: float, upper: float, spacing: float):
+def interval_area(
+    values: ArrayLike, lower: float, upper: float, spacing: float,
+) -> NDArray[np.float64]:
     """Integrate a piecewise-linear spectrum on fractional bin coordinates.
 
     Only samples supporting the interval participate. Integer endpoints do
@@ -27,7 +30,7 @@ def interval_area(values, lower: float, upper: float, spacing: float):
     interior = np.arange(np.floor(lower) + 1, np.ceil(upper), dtype=int)
     coordinates = np.concatenate(([lower], interior, [upper]))
 
-    def sample(position):
+    def sample(position: float) -> NDArray[np.float64] | np.float64:
         index = int(np.floor(position))
         fraction = position - index
         if fraction == 0:
@@ -42,7 +45,9 @@ def interval_area(values, lower: float, upper: float, spacing: float):
     return np.where(np.isfinite(area), area, np.nan)
 
 
-def frequency_distribution(frequency_magnitudes, probability):
+def frequency_distribution(
+    frequency_magnitudes: ArrayLike, probability: ArrayLike,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Sort calibrated magnitudes and combine equal coordinates by adding mass."""
     x = np.abs(np.asarray(frequency_magnitudes, dtype=np.float64))
     p = np.asarray(probability, dtype=np.float64)
@@ -53,7 +58,9 @@ def frequency_distribution(frequency_magnitudes, probability):
     return unique, np.add.reduceat(p[..., order], starts, axis=-1)
 
 
-def inverse_cdf(frequencies, masses, percentiles=PERCENTILES):
+def inverse_cdf(
+    frequencies: ArrayLike, masses: ArrayLike, percentiles: ArrayLike = PERCENTILES,
+) -> NDArray[np.float64]:
     """Discrete weighted inverse CDF; do not invent sub-bin frequency resolution."""
     q = np.asarray(percentiles, dtype=np.float64)
     if q.ndim != 1 or not np.isfinite(q).all() or np.any((q < 0) | (q > 100)):
@@ -70,7 +77,9 @@ def inverse_cdf(frequencies, masses, percentiles=PERCENTILES):
     return x[np.searchsorted(cumulative, q / 100, side="left")]
 
 
-def describe_spectra(spectra, frequencies_khz):
+def describe_spectra(
+    spectra: ArrayLike, frequencies_khz: ArrayLike,
+) -> dict[str, NDArray[np.float64]]:
     """Describe spectra with axes (..., selected_freq), preserving invalid rows."""
     values = np.asarray(spectra, dtype=np.float64)
     frequencies = np.asarray(frequencies_khz, dtype=np.float64)

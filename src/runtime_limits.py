@@ -5,13 +5,14 @@ from __future__ import annotations
 import math
 import os
 import sys
+from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from threading import Lock
 
-_THREADS = ContextVar("eyeflow_compute_threads", default=None)
+_THREADS: ContextVar[int | None] = ContextVar("eyeflow_compute_threads", default=None)
 _NATIVE_LOCK = Lock()
-_NATIVE_THREADS = None
+_NATIVE_THREADS: int | None = None
 
 def configure_numeric_threads(count: int = 1) -> None:
     """Bootstrap defaults; the run resource policy owns active allowances."""
@@ -63,13 +64,13 @@ def thread_allowance() -> int:
     return _THREADS.get() or default_thread_allowance()
 
 
-def set_thread_allowance(count: int):
+def set_thread_allowance(count: int) -> Token[int | None]:
     """Set a spawned worker's allowance; return a token for scoped callers."""
     return _THREADS.set(max(1, int(count)))
 
 
 @contextmanager
-def use_thread_allowance(count: int):
+def use_thread_allowance(count: int) -> Iterator[None]:
     token = set_thread_allowance(count)
     try:
         yield

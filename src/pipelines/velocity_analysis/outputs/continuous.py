@@ -106,7 +106,7 @@ def _pack_segment_velocity_output(
             serialize_segment_velocity(filtered),
             attrs={
                 **attrs,
-                **continuous_filter_attrs(float(source_data.source.holodoppler.timing.dt_seconds)),
+                **continuous_filter_attrs(float(source_data.source.timing.dt_seconds)),
             },
             dim_desc=("frame", "branch", "radius"),
         )
@@ -114,7 +114,7 @@ def _pack_segment_velocity_output(
 
 
 def _lowpass_segment_velocity(values: np.ndarray, source_data) -> np.ndarray:
-    timing = source_data.source.holodoppler.timing
+    timing = source_data.source.timing
     if timing is None:
         raise ValueError("Segment filtered velocity requires source timing.")
 

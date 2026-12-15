@@ -13,10 +13,7 @@ from input_output.schema import (
     RetinalSourceData,
 )
 from pipelines.vessel_inputs import load_retinal_source_data
-from velocity_calibration import (
-    DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
-    physical_velocity_provenance,
-)
+from velocity_calibration import physical_velocity_provenance
 
 from .constants import (
     CROSS_SECTION_SUBMASK_SIZE_PERCENTILE_KEPT,
@@ -47,9 +44,6 @@ class VelocityAnalysisSources:
     hd: HolodopplerSource
     dv: DopplerViewSource
     velocity_estimation_method: str = "doppler_moments"
-    band_ratio_frequency_scale_hz: float = (
-        DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ
-    )
 
     @classmethod
     def from_context(cls, ctx: PipelineContext) -> VelocityAnalysisSources:
@@ -58,7 +52,6 @@ class VelocityAnalysisSources:
             hd=ctx.inputs.hd.as_holodoppler(),
             dv=ctx.inputs.dv.as_dopplerview(),
             velocity_estimation_method=ctx.velocity_estimation_method,
-            band_ratio_frequency_scale_hz=ctx.settings.band_ratio_frequency_scale_hz,
         )
 
     def load(self, source: RetinalSourceData | None = None) -> VelocityAnalysisSourceData:
@@ -68,14 +61,12 @@ class VelocityAnalysisSources:
                 self.dv,
                 velocity_estimation_method=self.velocity_estimation_method,
                 include_spectrograms=False,
-                band_ratio_frequency_scale_hz=self.band_ratio_frequency_scale_hz,
             )
         elif source.velocity_estimation_method != self.velocity_estimation_method:
             raise ValueError("Cached retinal source uses a different velocity method.")
-        pixel_pitch = source.holodoppler.pixel_pitch
         return VelocityAnalysisSourceData(
             source=source,
-            profile_settings=self._profile_settings(pixel_pitch),
+            profile_settings=self._profile_settings(source.pixel_pitch),
             provenance=_source_provenance(self.hd, self.dv, source),
         )
 
@@ -97,8 +88,8 @@ def load_velocity_analysis_source_data(ctx: PipelineContext) -> VelocityAnalysis
 
 
 def _source_provenance(
-    hd,
-    dv,
+    hd: HolodopplerSource,
+    dv: DopplerViewSource,
     source: RetinalSourceData,
 ) -> dict[str, object]:
     segmentation = source.segmentation
@@ -119,11 +110,12 @@ def _source_provenance(
         "hd_source_file": str(hd.filename or ""),
         "dv_source_file": str(dv.filename or ""),
         "has_retinal_labeled_vessels": segmentation.vessels.labeled is not None,
-        "has_optic_disc_mask": (optic_disc.mask is not None and not optic_disc.is_fallback),
+        "has_optic_disc_mask": optic_disc.has_measured_mask,
         "has_optic_disc_center": True,
         "optic_disc_geometry_fallback": optic_disc.is_fallback,
         "vein_analysis_enabled": not optic_disc.is_fallback,
-        "pixel_pitch_xy_m": list(source.holodoppler.pixel_pitch.xy_m),
+        "pixel_pitch_xy_m": list(source.pixel_pitch.xy_m),
+        "pixel_pitch_source": source.pixel_pitch.source,
         "dv_spatial_axes_swapped_to_match_hd": (
             source.doppler_view.spatial_axes_swapped_to_match_hd
         ),
@@ -132,9 +124,6 @@ def _source_provenance(
         "mask_axes": list(MASK_AXES),
         **physical_velocity_provenance(
             velocity_estimation_method=source.velocity_estimation_method,
-            band_ratio_frequency_scale_hz=(
-                source.band_ratio_frequency_scale_hz
-            ),
         ),
         **source_attrs,
     }

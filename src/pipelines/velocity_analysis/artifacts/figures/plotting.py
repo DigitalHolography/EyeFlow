@@ -68,9 +68,14 @@ def _line_plot(
     xlabel: str,
     ylabel: str,
     title: str | None = None,
+    log_y: bool = False,
 ) -> Path:
     fig, ax = _plt().subplots(figsize=(7.5, 3.0))
+    if log_y:
+        ax.set_yscale("log", base=10)
     for values, style, color, label in series:
+        if log_y:
+            values = np.where(np.isfinite(values) & (values > 0), values, np.nan)
         ax.plot(time[: values.size], values, style, color=color,
                 linewidth=DIAGNOSTIC_ARTICLE_STYLE.signal_line_width, label=label)
     if title:
@@ -90,20 +95,16 @@ def _heatmap_with_colorbar(
     *,
     cmap: str,
     label: str,
+    colorbar_pair: bool = False,
 ) -> list[Path]:
     values = _finite_image(image)
-    writer.save_image(values, image_suffix)
-    return [
-        writer.path(image_suffix),
-        _colorbar(
-            writer,
-            colorbar_suffix,
-            cmap=cmap,
-            vmin=float(np.nanmin(values)),
-            vmax=float(np.nanmax(values)),
-            label=label,
-        ),
-    ]
+    image_path = writer.save_image(values, image_suffix)
+    colorbar = _horizontal_colorbar(
+        cmap=cmap, vmin=float(np.nanmin(values)), vmax=float(np.nanmax(values)), label=label,
+    )
+    if colorbar_pair:
+        return [image_path, *writer.save_figure_pair(colorbar, colorbar_suffix, dpi=150)]
+    return [image_path, writer.save_figure(colorbar, colorbar_suffix, dpi=150)]
 
 def _image_map(
     writer: FigureWriter,
@@ -113,9 +114,15 @@ def _image_map(
     cmap: str,
     colorbar: bool,
     label: str,
+    mask: np.ndarray | None = None,
 ) -> Path:
+    values = (
+        _finite_image(image)
+        if mask is None
+        else np.ma.masked_invalid(np.ma.array(image, mask=~mask))
+    )
     fig, ax = _plt().subplots(figsize=(4.0, 4.0))
-    im = ax.imshow(_finite_image(image), cmap=cmap)
+    im = ax.imshow(values, cmap=cmap)
     ax.axis("off")
     ax.set_aspect("equal")
     if colorbar:
@@ -133,6 +140,8 @@ def _mask_background_map(
     color: str | None = None,
     cmap: str | None = None,
     values: np.ndarray | None = None,
+    borderless: bool = False,
+    neighborhood: np.ndarray | None = None,
 ) -> list[Path]:
     fig, ax = _plt().subplots(figsize=(4.0, 4.0))
     ax.imshow(_finite_image(background), cmap="gray")
@@ -148,7 +157,17 @@ def _mask_background_map(
     ax.axis("off")
     ax.set_aspect("equal")
     apply_article_style(fig, DIAGNOSTIC_ARTICLE_STYLE)
-    return writer.save_figure_pair(fig, suffix, dpi=180)
+    bbox = "tight"
+    if borderless:
+        ax.apply_aspect()
+        bbox = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+    if neighborhood is not None:
+        green = np.zeros((*mask.shape, 4), dtype=np.uint8)
+        green[..., 1] = 255
+        green[..., 3] = np.where(neighborhood, 255, 0)
+        ax.imshow(green, interpolation="nearest")
+        return [writer.save_figure(fig, suffix, dpi=180, bbox_inches=bbox)]
+    return writer.save_figure_pair(fig, suffix, dpi=180, bbox_inches=bbox)
 
 def _velocity_gradient_values(
     velocity_avg: np.ndarray,
@@ -175,6 +194,11 @@ def _colorbar(
     vmax: float,
     label: str,
 ) -> Path:
+    fig = _horizontal_colorbar(cmap=cmap, vmin=vmin, vmax=vmax, label=label)
+    return writer.save_figure(fig, suffix, dpi=150)
+
+
+def _horizontal_colorbar(*, cmap, vmin: float, vmax: float, label: str):
     fig, ax = _plt().subplots(figsize=(4.5, 0.55))
     fig.subplots_adjust(bottom=0.45)
     norm = _matplotlib().colors.Normalize(
@@ -188,7 +212,7 @@ def _colorbar(
         layout=replace(DIAGNOSTIC_ARTICLE_STYLE.colorbar_layout, orientation="horizontal"),
     )
     apply_article_style(fig, DIAGNOSTIC_ARTICLE_STYLE)
-    return writer.save_figure(fig, suffix, dpi=150)
+    return fig
 
 def _annotated_vline(ax, x: float, label: str) -> None:
     ax.axvline(x, color="0.25", linestyle="--",

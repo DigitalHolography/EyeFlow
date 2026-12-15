@@ -68,7 +68,7 @@ class RunController:
         if folders:
             paths = [Path(folder) for folder in folders]
             self._remember_input_directory(paths[0].parent if len(paths) > 1 else paths[0])
-            self._add_input_paths(paths)
+            self._add_input_paths(paths, folders=True)
 
     def _input_dialog_directory(self) -> str:
         directory = self.app.settings.last_input_directory
@@ -91,9 +91,9 @@ class RunController:
                 f"Could not save the last input folder:\n{exc}",
             )
 
-    def _add_input_paths(self, paths: list[Path]) -> None:
+    def _add_input_paths(self, paths: list[Path], *, folders: bool = False) -> None:
         try:
-            self.app.input_controller.add_holo_input_paths(paths)
+            self.app.input_controller.add_holo_input_paths(paths, folders=folders)
         except (OSError, ValueError) as exc:
             services_for(self.app).dialogs.showwarning("Input selection", str(exc))
 
@@ -108,57 +108,65 @@ class RunController:
             )
             return
 
-        self.app.progress_controller.reset_progress()
-        spec = self._build_run_spec()
-        if spec is None:
+        options = self._collect_run_options()
+        if options is None:
             return
 
-        self.app.progress_controller.start_progress(
-            len(spec.plan.descriptors),
-            style_name=self.app._progress_primary_style,
-            status_text=f"Starting batch of {len(spec.requests)} file(s)...",
-        )
-        self.start_pipeline_thread(spec)
+        self.app.progress_controller.reset_progress()
+        self.app.progress_controller.set_minimal_status("Preparing the batch…")
+        self.start_pipeline_thread(options)
 
-    def _build_run_spec(self) -> RunSpec | None:
-        input_paths = self.app.input_controller.selected_holo_paths()
-        if not input_paths:
-            services_for(self.app).dialogs.showwarning(
-                "Missing input",
-                "Add .holo files, HD/DV run folders, or one .txt path list.",
-            )
+    def _collect_run_options(self) -> dict | None:
+        input_controller = self.app.input_controller
+        ready, scanning, skipped = input_controller.run_snapshot()
+        dialogs = services_for(self.app).dialogs
+        if not ready:
+            if scanning:
+                dialogs.showwarning("Input discovery in progress", "No acquisition is ready yet.")
+            elif skipped or input_controller.selected_holo_path() is not None:
+                dialogs.showwarning("No usable inputs", "No acquisition with both HD and DV was found.")
+            else:
+                dialogs.showwarning(
+                    "Missing input", "Add .holo files, HD/DV run folders, or one .txt path list.",
+                )
             return None
         target_names = (
             self.app.pipeline_library_controller.selected_target_pipeline_names()
         )
         if not target_names:
-            services_for(self.app).dialogs.showwarning(
+            dialogs.showwarning(
                 "No pipelines",
                 "Select at least one pipeline in Pipeline Library.",
             )
             return None
+        if scanning and not dialogs.askokcancel(
+            "Input discovery in progress",
+            f"Run the {len(ready)} acquisition(s) with both HD and DV found so far?\n\n"
+            "Discovery will continue. Acquisitions found later will be available for the next run.",
+        ):
+            return None
 
         try:
-            spec = resolve_run_spec(
-                input_paths=input_paths,
-                target_names=target_names,
-                pipelines=self.app.pipeline_catalog.values(),
-                pipeline_options=(
-                    self.app.pipeline_library_controller.selected_pipeline_options()
-                ),
-                settings=self.app.settings,
-
-            )
-        except (FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
-            services_for(self.app).dialogs.showerror(
-                "Run configuration error",
-                str(exc),
-            )
+            settings = self.app.settings.for_run()
+        except (OSError, RuntimeError, ValueError) as exc:
+            dialogs.showerror("Run configuration error", str(exc))
             return None
         self.app.progress_controller.reset_run_log("Starting pipeline run...\n")
-        return spec
+        if skipped:
+            self.app.progress_controller.log_run(
+                f"Skipping {skipped} acquisition(s) with unresolved HD or DV inputs.", level=LogLevel.WARNING,
+            )
+        if scanning:
+            self.app.progress_controller.log_run(f"Running {len(ready)} acquisition(s) found so far.")
+        return {
+            "discovered_inputs": ready,
+            "target_names": tuple(target_names),
+            "pipelines": tuple(self.app.pipeline_catalog.values()),
+            "pipeline_options": self.app.pipeline_library_controller.selected_pipeline_options(),
+            "settings": settings,
+        }
 
-    def start_pipeline_thread(self, spec: RunSpec) -> None:
+    def start_pipeline_thread(self, options: dict) -> None:
         self._stop_after_current_file.clear()
         self._current_file = None
         self._current_pipeline = None
@@ -166,7 +174,7 @@ class RunController:
         self._set_pipeline_run_active(True)
         thread = Thread(
             target=self._run_pipeline_worker,
-            args=(spec,),
+            args=(options,),
             name="EyeFlowPipelineWorker",
             daemon=True,
         )
@@ -189,7 +197,13 @@ class RunController:
             "[STOP] Stop requested; the current input file will finish."
         )
 
-    def _run_pipeline_worker(self, spec: RunSpec) -> None:
+    def _run_pipeline_worker(self, options: dict) -> None:
+        try:
+            spec = resolve_run_spec(**options)
+        except Exception as exc:
+            self._queue_pipeline_ui_event("configuration_error", str(exc))
+            return
+        self._queue_pipeline_ui_event("batch_start", spec)
         try:
             summary = self._execute_run(spec)
         except Exception as exc:  # noqa: BLE001
@@ -265,7 +279,18 @@ class RunController:
             self.app.progress_controller.log_run_batch(messages)
 
     def _handle_pipeline_ui_event(self, event_type: str, payload: object) -> None:
-        if event_type == "file_start":
+        if event_type == "batch_start":
+            assert isinstance(payload, RunSpec)
+            self.app.progress_controller.start_progress(
+                len(payload.plan.descriptors), style_name=self.app._progress_primary_style,
+                status_text=f"Starting batch of {len(payload.requests)} file(s)...",
+            )
+        elif event_type == "configuration_error":
+            self.app.progress_controller.log_run(str(payload), level=LogLevel.ERROR)
+            self.app.progress_controller.set_minimal_status("Run configuration failed.")
+            self._set_pipeline_run_active(False)
+            services_for(self.app).dialogs.showerror("Run configuration error", str(payload))
+        elif event_type == "file_start":
             assert isinstance(payload, _FileStarted)
             self._handle_file_started(payload)
         elif event_type == "pipeline_start":

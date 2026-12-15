@@ -22,24 +22,31 @@ def extract_segment(
     shape = tuple(int(size) for size in data_map.shape)
     y_axis, x_axis = _normalized_spatial_axes(len(shape), spatial_axes)
     assert (shape[y_axis], shape[x_axis]) == topology.spatial_shape
-    nonspatial_shape = tuple(
-        size for axis, size in enumerate(shape) if axis not in (y_axis, x_axis)
-    )
     side = topology.window_side_pixels
-    extracted = np.full((*nonspatial_shape, side, side), np.nan, dtype=np.float32)
     index = (int(ring_index), int(branch_index))
-    if side == 0 or not topology.valid_segments[index]:
-        return extracted
+    window = None
+    if side and np.isfinite(topology.segment_centers_xy[index]).all():
+        window = _segment_window(topology, index, len(shape), (y_axis, x_axis), side)
+    return _extract_window(data_map, (y_axis, x_axis), side, window)
 
+
+def _segment_window(topology, index, ndim, axes, side):
+    y_axis, x_axis = axes
     bounds = topology.window_bounds_xyxy[index]
     center = topology.segment_centers_xy[index]
-    source_slices = [slice(None)] * len(shape)
+    source_slices = [slice(None)] * ndim
     source_slices[x_axis] = slice(int(bounds[0]), int(bounds[1]))
     source_slices[y_axis] = slice(int(bounds[2]), int(bounds[3]))
-    source = np.asarray(data_map[tuple(source_slices)], dtype=np.float32)
-    source = np.moveaxis(source, (y_axis, x_axis), (-2, -1))
-    target_y, target_x = window_target_slices(bounds, center, side)
-    extracted[..., target_y, target_x] = source
+    return tuple(source_slices), window_target_slices(bounds, center, side)
+
+
+def _extract_window(data_map, axes, side, window):
+    nonspatial_shape = tuple(int(size) for axis, size in enumerate(data_map.shape) if axis not in axes)
+    extracted = np.full((*nonspatial_shape, side, side), np.nan, dtype=np.float32)
+    if window is not None:
+        source_slices, (target_y, target_x) = window
+        source = np.asarray(data_map[source_slices], dtype=np.float32)
+        extracted[..., target_y, target_x] = np.moveaxis(source, axes, (-2, -1))
     return extracted
 
 

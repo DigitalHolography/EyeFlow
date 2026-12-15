@@ -1,5 +1,6 @@
 """Coordinator-owned product availability, independent of physical data reads."""
 
+from concurrent.futures import Future
 from dataclasses import dataclass
 from enum import Enum
 
@@ -21,6 +22,7 @@ class ProductEntry:
 class ProductExchangeRegistry:
     def __init__(self):
         self._entries = {}
+        self._pending_futures = {}
         self._dependents = {}
         self.revision = 0
         self._invocations = {}
@@ -65,12 +67,27 @@ class ProductExchangeRegistry:
         self.validate_accept(product_id, handle, commit_id)
         self._entries[product_id] = ProductEntry(ProductStatus.AVAILABLE, handle, commit_id)
         self.revision += 1
+        self._resolve_future(product_id, handle)
 
     def fail(self, product_id, reason):
         entry = self._entries[product_id]
         if entry.status == ProductStatus.PENDING:
             self._entries[product_id] = ProductEntry(ProductStatus.FAILED, reason=str(reason))
             self.revision += 1
+            self._resolve_future(product_id, None)
+
+    def binding(self, product_id):
+        """Return a settled handle or a future completed by coordinator acceptance."""
+        if self.status(product_id) != ProductStatus.PENDING:
+            return self.get(product_id)
+        if product_id not in self._pending_futures:
+            self._pending_futures[product_id] = Future()
+        return self._pending_futures[product_id]
+
+    def _resolve_future(self, product_id, handle):
+        future = self._pending_futures.pop(product_id, None)
+        if future is not None:
+            future.set_result(handle)
 
     def finalize_producer(self, invocation_id, reason="Producer finished without supplying product."):
         for product_id in self._entries:

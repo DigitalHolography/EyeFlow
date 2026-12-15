@@ -98,7 +98,7 @@ sampling has a single white phase. Both boundaries use the same annulus shade.
 Shared boundaries and raster collisions retain the earliest annulus's
 shade. The innermost optic-disc boundary is white. These outlines are used in
 diagnostic images; annulus geometry and outline intensity are not written as a
-separate `/Segmentation/Annuli/` HDF5 group. Branch/segment label maps retain
+separate `/ImageFeatures/Annuli/` HDF5 group. Branch/segment label maps retain
 their existing numeric label codes; the grayscale image is a separate
 visualization, not a measurement mask. Velocity provenance describes the
 resolved annuli.

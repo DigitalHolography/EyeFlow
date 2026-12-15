@@ -34,14 +34,12 @@ class SegmentationOutputTests(unittest.TestCase):
                     vessels=SimpleNamespace(artery=artery, vein=vein),
                     optic_disc=optic_disc,
                 ),
-                holodoppler=SimpleNamespace(
-                    pixel_pitch=PixelPitch(20e-6, 20e-6),
-                ),
+                pixel_pitch=PixelPitch(20e-6, 20e-6),
             ),
         )
 
         outputs = pack_topology_outputs(
-            artery, vein, optic_disc, {}, source_data.source.holodoppler.pixel_pitch,
+            artery, vein, optic_disc, {}, source_data.source.pixel_pitch,
         )
         schema = EyeFlowOutputPaths.active()
 
@@ -87,16 +85,14 @@ class SegmentationOutputTests(unittest.TestCase):
                         4.0,
                     ),
                 ),
-                holodoppler=SimpleNamespace(
-                    pixel_pitch=PixelPitch(20e-6, 20e-6),
-                ),
+                pixel_pitch=PixelPitch(20e-6, 20e-6),
             ),
         )
 
         outputs = pack_topology_outputs(
             artery_mask, vein_mask, source_data.source.segmentation.optic_disc,
             {"artery": segments, "vein": segments},
-            source_data.source.holodoppler.pixel_pitch,
+            source_data.source.pixel_pitch,
         )
         schema = EyeFlowOutputPaths.active()
 
@@ -124,8 +120,8 @@ class SegmentationOutputTests(unittest.TestCase):
         height, height_attrs = outputs[schema.segmentation.optic_disc.height]
         width, width_attrs = outputs[schema.segmentation.optic_disc.width]
         center, center_attrs = outputs[schema.segmentation.optic_disc.center]
-        self.assertEqual("Meta/PixelPitch_m", schema.segmentation.pixel_pitch_m)
-        self.assertNotIn("Segmentation/PixelPitch_m/value", outputs)
+        self.assertEqual("ImageFeatures/PixelPitchImage_m", schema.segmentation.pixel_pitch_m)
+        self.assertNotIn("ImageFeatures/PixelPitchImage_m/value", outputs)
         pixel_pitch_m, pixel_pitch_attrs = outputs[schema.segmentation.pixel_pitch_m]
         self.assertEqual(np.float32, height.dtype)
         self.assertEqual(np.float32, width.dtype)

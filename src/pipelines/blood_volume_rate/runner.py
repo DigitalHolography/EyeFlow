@@ -1,11 +1,13 @@
 """Executable gradient- and mask-derived blood-volume-rate branches."""
 
+from collections.abc import Iterable
 from dataclasses import replace
 
 from data_manager import InvocationResource
 from input_output.schema import EyeFlowOutputPaths
-from pipeline_engine import ProductSpec, StageGraph, StageSpec
+from pipeline_engine import PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
+from pipeline_engine.planning.base import PipelineSelection
 from pipelines.spatial_gradient_moment0.runner import (
     SPATIAL_GRADIENT_PRODUCTS_STATE,
     SpatialGradientProducts,
@@ -60,7 +62,11 @@ def _lumen_distributions(ctx):
         pixel_pitch_m=ctx.output.h5.read(schema.segmentation.pixel_pitch_m))
 
 
-def blood_volume_rate_graph(*, options=(), selection=None):
+def blood_volume_rate_graph(
+    *,
+    options: Iterable[str] = (),
+    selection: PipelineSelection | PipelineContext | None = None,
+) -> StageGraph:
     methods = selected_blood_volume_rate_methods(selection, options=options)
     branches = [name for name in ("gradient_edges", "masked_edges") if name in methods]
     if not branches:
@@ -77,7 +83,7 @@ def blood_volume_rate_graph(*, options=(), selection=None):
     return StageGraph(tuple(stages))
 
 
-def run_blood_volume_rate(ctx):
+def run_blood_volume_rate(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "blood_volume_rate")
     return blood_volume_rate_graph(
         options=ctx.options_for("blood_volume_rate"), selection=ctx,

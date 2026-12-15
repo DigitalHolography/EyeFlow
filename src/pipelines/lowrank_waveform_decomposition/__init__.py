@@ -1,6 +1,6 @@
 """Low-rank SVD decomposition for beat-aligned segment waveforms."""
 
-from pipeline_engine import PipelineOption, pipeline
+from pipeline_engine import PipelineContext, PipelineOption, StageGraph, pipeline
 
 from .runner import run_lowrank_waveform_decomposition, lowrank_waveform_graph
 
@@ -24,7 +24,7 @@ from .runner import run_lowrank_waveform_decomposition, lowrank_waveform_graph
     graph_factory=lowrank_waveform_graph,
     input_slot="both",
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     return run_lowrank_waveform_decomposition(ctx)
 
 

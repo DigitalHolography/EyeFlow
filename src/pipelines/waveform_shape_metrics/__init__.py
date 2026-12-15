@@ -1,6 +1,6 @@
 """Selectable waveform-shape metric products."""
 
-from pipeline_engine import PipelineOption, pipeline
+from pipeline_engine import PipelineContext, PipelineOption, StageGraph, pipeline
 
 from .runner import run_waveform_shape_metrics, waveform_shape_graph
 
@@ -28,5 +28,5 @@ from .runner import run_waveform_shape_metrics, waveform_shape_graph
     graph_factory=waveform_shape_graph,
     input_slot="both",
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     return run_waveform_shape_metrics(ctx)

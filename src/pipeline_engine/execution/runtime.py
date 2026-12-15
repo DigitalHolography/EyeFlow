@@ -2,14 +2,15 @@
 
 import json
 import multiprocessing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
-from app_settings import UserSettings, selected_velocity_methods, user_settings
+from app_settings import UserSettings, selected_velocity_methods
 
 from input_output.readers.h5 import PipelineInputSource, RawH5SourceReader
 from input_output.readers.h5 import load_h5_sidecar_config
@@ -25,7 +26,9 @@ from pipeline_engine.planning.base import ExecutionVariant, PipelineDescriptor, 
 from pipeline_engine.execution.background_artifacts import BackgroundArtifacts
 from pipeline_engine.context import PipelineInputs
 from pipeline_engine.planning.dag import PipelineDAG
-from pipeline_engine.execution.invocation import _run_pipeline_descriptor
+from pipeline_engine.execution.invocation import (
+    InvocationEnvironment, PipelineInvocation, _pipeline_steps,
+)
 from pipeline_engine.data.storage import ProductStorage
 from pipeline_engine.output.output_model import OutputModel
 from pipeline_engine.resources import ResourceBudget, current_resources
@@ -34,6 +37,7 @@ from pipeline_engine.execution.scheduler import CoordinatorScheduler
 from pipeline_engine.execution.dependencies import DependencyAvailability, dependency_availability
 from pipeline_engine.execution.process_executor import ProcessExecutor
 from pipeline_engine.execution.protocol import InvocationSettings
+from pipeline_engine.execution.suspension import StageWait
 from pipeline_engine.stage_graph.model import StageGraph
 from pipeline_engine.output.completion import AcquisitionCompletion
 from pipeline_engine.product_exchange import PipelineInvocationId, ProductId, ProductExchangeRegistry
@@ -79,12 +83,12 @@ def run_pipelines_to_output(
     """Run resolved pipelines and write outputs through an OutputManager."""
     setup_started = perf_counter()
     Logger.log_perf(f"START stage=run/runtime_setup at={setup_started:.6f}")
-    settings = (settings if settings is not None else user_settings).for_run()
+    settings = (settings if settings is not None else UserSettings.current()).for_run()
     with Logger.perf_stage("run/runtime_output_prepare"):
         output_manager.prepare()
     output_h5_path = output_manager.path_for(OutputType.H5)
     budget = current_resources() or ResourceBudget()
-    with budget.activate():
+    with budget.activate(), settings.activate():
         with Logger.perf_stage("run/product_storage"):
             storage = ProductStorage(budget=budget)
         try:
@@ -120,13 +124,11 @@ def run_pipelines_to_output(
                     pipelines=pipelines,
                     target_names=target_names,
                     pipeline_options=pipeline_options or {},
-                    settings=settings,
                     holodoppler_h5=holodoppler_h5,
                     dopplerview_h5=dopplerview_h5,
                     on_pipeline_start=on_pipeline_start,
                     on_pipeline_success=on_pipeline_success,
                     on_progress=progress,
-                    background_artifacts=background_artifacts,
                     wait_for_exports=wait_for_exports,
                 )
         except BaseException as exc:
@@ -195,13 +197,11 @@ def _execute_input(
     pipelines: Sequence[PipelineDescriptor],
     target_names: Sequence[str],
     pipeline_options: Mapping[str, Sequence[str]],
-    settings: UserSettings,
     holodoppler_h5: Path | None,
     dopplerview_h5: Path | None,
     on_pipeline_start: Callable[[str, int, int], None] | None,
     on_pipeline_success: Callable[[str], None] | None,
     on_progress: Callable[[], None] | None,
-    background_artifacts: BackgroundArtifacts,
     wait_for_exports: bool,
 ) -> Path:
     """Prepare sources and execution, run the plan, then finalize input status.
@@ -210,29 +210,25 @@ def _execute_input(
     cleanup. Final output ownership remains with AcquisitionCompletion.
     """
     io = completion.io
+    settings = UserSettings.current()
     hd_h5, dv_h5 = io.open_sources(holodoppler_h5, dopplerview_h5)
     _initialize_work_h5(
         work_h5=work_h5, pipelines=pipelines, target_names=target_names,
         pipeline_options=pipeline_options,
-        settings=settings,
         holodoppler_h5=holodoppler_h5, dopplerview_h5=dopplerview_h5,
         hd_source_h5=hd_h5, dv_source_h5=dv_h5,
     )
-    sources = _prepare_input_replay(
-        io, work_h5, hd_h5, dv_h5, settings,
-        policy=InputPolicy(input_backend=settings.input_backend, unknown_transport=settings.input_unknown_transport),
-    )
+    sources = _prepare_input_replay(io, work_h5, hd_h5, dv_h5)
     with Logger.perf_stage("run/plan_graph_construction"):
         plan = _build_execution_plan(pipelines, target_names, pipeline_options)
     sources.service.configure(
-        plan.graphs, {"velocity_workflow_selection": settings.velocity_estimation_method},
+        plan.graphs,
         execution_order=tuple(p.name for p in pipelines),
         expected_invocations={name: selected_velocity_methods(settings.velocity_estimation_method)
                               for name in plan.variant_dependents},
     )
     status = _ExecutionStatus()
     variables: dict[str, object] = {}
-    computation_cache: dict[object, object] = {}
     invocation_settings = InvocationSettings(
         configs=sources.configs, pipeline_options=dict(pipeline_options),
         pipeline_order=tuple(pipeline.name for pipeline in pipelines),
@@ -247,14 +243,20 @@ def _execute_input(
             settings=invocation_settings, on_pipeline_start=on_pipeline_start,
             on_pipeline_success=on_pipeline_success, on_progress=on_progress,
         )
-    arguments = _coordinator_arguments(
-        work_h5=work_h5, output_h5_path=output_h5_path, output_manager=output_manager,
-        scratch=scratch, sources=sources, settings=invocation_settings,
-        pipeline_options=pipeline_options, variables=variables,
-        computation_cache=computation_cache, background_artifacts=background_artifacts,
+    shared_invocation = PipelineInvocation(
+        environment=InvocationEnvironment(
+            inputs=sources.shared,
+            settings=invocation_settings,
+            work_h5=work_h5,
+            scratch=scratch,
+            computation_cache={},
+            background_artifacts=completion.artifacts,
+        ),
+        output_manager=output_manager,
+        variables=variables,
     )
     _execute_coordinator_pipelines(
-        scheduler, plan, status, sources, arguments, completion,
+        scheduler, plan, status, sources, shared_invocation, completion,
         on_pipeline_start=on_pipeline_start, on_pipeline_success=on_pipeline_success,
         on_progress=on_progress,
     )
@@ -265,13 +267,17 @@ def _execute_input(
     return output_h5_path
 
 
-def _prepare_input_replay(io, work_h5, hd_h5, dv_h5, settings, *, policy=None) -> _InputSources:
+def _prepare_input_replay(io, work_h5, hd_h5, dv_h5) -> _InputSources:
     """Register replay cleanup and build the shared typed HD/DV source views."""
     started = perf_counter()
     Logger.log_perf(
         f"START pipeline=run variant=shared stage=input_replay_setup at={started:.6f}"
     )
-    service = io.start_input(policy)
+    settings = UserSettings.current()
+    service = io.start_input(InputPolicy(
+        input_backend=settings.input_backend,
+        unknown_transport=settings.input_unknown_transport,
+    ))
     hd_config = load_h5_sidecar_config(hd_h5, source="hd")
     write_root_attributes(work_h5, {"band_limited_harmonics": settings.band_limited_harmonics})
     dv_config = load_h5_sidecar_config(dv_h5, source="dv")
@@ -358,43 +364,19 @@ def _create_scheduler(
         statuses=status.shared_status, failures=status.pipeline_failures, skips=status.pipeline_skips,
         on_start=on_pipeline_start, on_success=on_pipeline_success, on_progress=on_progress,
         registry=plan.registry, on_input_eligibility=sources.service.update_prefetch,
+        on_resume=sources.service.activate, variant_dependents=plan.variant_dependents,
     )
 
 
-def _coordinator_arguments(
-    *, work_h5, output_h5_path, output_manager, scratch, sources, settings,
-    pipeline_options, variables, computation_cache, background_artifacts,
-) -> dict:
-    """Assemble common invocation arguments; each dispatch receives its own dict."""
-    return {
-        **settings.context_arguments(),
-        "work_h5": work_h5,
-        "output_h5_path": output_h5_path,
-        "output_manager": output_manager,
-        "holodoppler_h5": sources.files["hd"],
-        "dopplerview_h5": sources.files["dv"],
-        "holodoppler_config": sources.configs["hd"],
-        "dopplerview_config": sources.configs["dv"],
-        "shared_inputs": sources.shared,
-        "scratch": scratch,
-        "variables": variables,
-        "computation_cache": computation_cache,
-        "pipeline_options": pipeline_options,
-        "on_pipeline_success": None,
-        "on_progress": None,
-        "background_artifacts": background_artifacts,
-    }
-
-
 def _execute_coordinator_pipelines(
-    scheduler, plan, status, sources, common_arguments, completion,
+    scheduler, plan, status, sources, shared_invocation: PipelineInvocation, completion,
     *, on_pipeline_start, on_pipeline_success, on_progress,
 ) -> None:
     """Dispatch ready coordinator jobs, checkpoint outcomes, and notify progress."""
-    background_artifacts = completion.artifacts
-    work_h5 = common_arguments["work_h5"]
+    work_h5 = shared_invocation.environment.work_h5
     executor = scheduler.executor
-    for pipeline_index, descriptor in scheduler.coordinator_jobs():
+
+    def invoke(pipeline_index: int, descriptor: PipelineDescriptor) -> Generator[StageWait, None, None]:
         # Only consumers of artifacts wait; ordinary calculations keep running.
         completion.collect_artifacts(wait=descriptor.wait_for_artifacts)
         if descriptor.wait_for_artifacts:
@@ -402,25 +384,26 @@ def _execute_coordinator_pipelines(
         if on_pipeline_start is not None:
             on_pipeline_start(descriptor.name, pipeline_index, scheduler.total)
         sources.service.activate(descriptor.name)
-        arguments = {
-            **common_arguments,
-            "product_inputs": executor.product_inputs(descriptor)
-                if descriptor.name not in plan.variant_dependents else {},
-            "on_product_commit": lambda stage, product, handle, descriptor=descriptor:
-                executor.acceptance.accept_local(
-                    executor.invocation_id(descriptor), stage, product, handle,
-                ),
-        }
+        is_variant_dependent = descriptor.name in plan.variant_dependents
+        invocation = replace(
+            shared_invocation,
+            product_inputs={} if is_variant_dependent else executor.product_inputs(
+                descriptor, deferred=descriptor.graph_factory is not None,
+            ),
+            on_product_commit=partial(
+                executor.acceptance.accept_local, executor.invocation_id(descriptor),
+            ),
+        )
         dependencies = plan.dag.dependencies_of(
             descriptor.name, pipeline_options=scheduler.options, include_products=False,
         )
-        if descriptor.name in plan.variant_dependents and status.execution_variants:
-            succeeded = _run_variant_pipeline(
-                descriptor, dependencies, arguments, status, executor, background_artifacts,
+        if is_variant_dependent and status.execution_variants:
+            succeeded = yield from _run_variant_pipeline(
+                descriptor, dependencies, invocation, status, executor,
             )
         else:
-            succeeded = _run_shared_pipeline(
-                descriptor, dependencies, arguments, plan, status, executor, background_artifacts,
+            succeeded = yield from _run_shared_pipeline(
+                descriptor, dependencies, invocation, plan, status, executor,
             )
         completion.collect_artifacts()
         _write_execution_variant_status(
@@ -435,14 +418,16 @@ def _execute_coordinator_pipelines(
         if on_progress is not None:
             on_progress()
 
+    scheduler.run_coordinator(invoke)
+
 
 def _run_variant_pipeline(
-    descriptor, dependencies, arguments, status, executor, background_artifacts,
-) -> bool:
+    descriptor, dependencies, invocation: PipelineInvocation, status, executor,
+) -> Generator[StageWait, None, bool]:
     """Run a consumer independently in each published execution variant."""
     if descriptor.produces_execution_variants:
         raise RuntimeError("Nested execution-variant producers are not supported.")
-    variables = arguments["variables"]
+    artifacts = invocation.environment.background_artifacts
     variant_state_keys = {key for v in status.execution_variants for key in v.state}
     succeeded = False
     for variant in tuple(status.execution_variants):
@@ -451,8 +436,8 @@ def _run_variant_pipeline(
         blocked = [dependency for dependency in dependencies
                    if dependency_availability(statuses.get(dependency, status.shared_status.get(dependency)))
                    is not DependencyAvailability.SATISFIED]
-        if descriptor.wait_for_artifacts:
-            blocked.extend(background_artifacts.failures)
+        if descriptor.wait_for_artifacts and artifacts is not None:
+            blocked.extend(artifacts.failures)
         if blocked:
             statuses[descriptor.name] = "skipped"
             status.pipeline_skips[label] = "Unavailable dependencies: " + ", ".join(blocked)
@@ -460,26 +445,24 @@ def _run_variant_pipeline(
             Logger.log_warning(f"Skipping {label}: {status.pipeline_skips[label]}")
             continue
         # Keep branch bindings isolated while adding newly available shared data.
-        for key, value in variables.items():
+        for key, value in invocation.variables.items():
             if key not in variant_state_keys:
                 variant.state.setdefault(key, value)
-        branch_arguments = {
-            **arguments,
-            "variables": variant.state,
-            "execution_variant": variant,
-            "processing_root": variant.output_namespace,
-            "output_provenance": variant.provenance,
-            "output_manager": arguments["output_manager"].for_artifact_namespace(
-                variant.artifact_namespace,
+        branch_invocation = replace(
+            invocation,
+            variables=variant.state,
+            execution_variant=variant,
+            scope_variant_output=True,
+            output_manager=invocation.output_manager.for_artifact_namespace(
+                variant.artifact_namespace, suffix=variant.artifact_suffix,
             ),
-            "product_inputs": executor.product_inputs(descriptor, variant.name),
-            "on_product_commit": lambda stage, product, handle, variant_name=variant.name:
-                executor.acceptance.accept_local(
-                    executor.invocation_id(descriptor, variant_name), stage, product, handle,
-                ),
-        }
+            product_inputs=executor.product_inputs(descriptor, variant.name, deferred=descriptor.graph_factory is not None),
+            on_product_commit=partial(
+                executor.acceptance.accept_local, executor.invocation_id(descriptor, variant.name),
+            ),
+        )
         try:
-            outcome = _run_pipeline_descriptor(descriptor, **branch_arguments)
+            outcome = yield from _pipeline_steps(descriptor, branch_invocation)
         except Exception as exc:
             Logger.log_warning(f"Failed {label}; continuing safe pipelines: {exc}")
             statuses[descriptor.name] = "failed"
@@ -497,8 +480,8 @@ def _run_variant_pipeline(
 
 
 def _run_shared_pipeline(
-    descriptor, dependencies, arguments, plan, status, executor, background_artifacts,
-) -> bool:
+    descriptor, dependencies, invocation: PipelineInvocation, plan, status, executor,
+) -> Generator[StageWait, None, bool]:
     """Run one shared invocation and register any newly published variants."""
     name = descriptor.name
     if status.execution_variants and not descriptor.run_once:
@@ -507,13 +490,14 @@ def _run_shared_pipeline(
             (v for v in status.execution_variants if v.name not in status.variant_failures),
             status.execution_variants[0],
         )
-        arguments["execution_variant"] = canonical
-        arguments["variables"].update(canonical.state)
+        invocation.variables.update(canonical.state)
+        invocation = replace(invocation, execution_variant=canonical)
     blocked = [dependency for dependency in dependencies
                if dependency_availability(status.shared_status.get(dependency))
                is not DependencyAvailability.SATISFIED]
-    if descriptor.wait_for_artifacts:
-        blocked.extend(background_artifacts.failures)
+    artifacts = invocation.environment.background_artifacts
+    if descriptor.wait_for_artifacts and artifacts is not None:
+        blocked.extend(artifacts.failures)
     succeeded = False
     if blocked:
         status.shared_status[name] = "skipped"
@@ -521,7 +505,7 @@ def _run_shared_pipeline(
         Logger.log_warning(f"Skipping {name}: {status.pipeline_skips[name]}")
     else:
         try:
-            outcome = _run_pipeline_descriptor(descriptor, **arguments)
+            outcome = yield from _pipeline_steps(descriptor, invocation)
         except Exception as exc:
             status.shared_status[name] = "failed"
             status.pipeline_failures[name] = str(exc)
@@ -533,7 +517,7 @@ def _run_shared_pipeline(
                 status.pipeline_skips[name] = outcome.reason
             if outcome.variants:
                 _register_execution_variants(
-                    outcome.variants, outcome.variant_failures, arguments["work_h5"],
+                    outcome.variants, outcome.variant_failures, invocation.environment.work_h5,
                     plan, status, executor,
                 )
     executor.acceptance.finalize(
@@ -611,7 +595,6 @@ def _initialize_work_h5(
     pipelines: Sequence[PipelineDescriptor],
     target_names: Sequence[str],
     pipeline_options: Mapping[str, Sequence[str]],
-    settings: UserSettings,
     holodoppler_h5: Path | None,
     dopplerview_h5: Path | None,
     hd_source_h5=None,
@@ -622,6 +605,7 @@ def _initialize_work_h5(
         f"START pipeline=run variant=shared stage=output_initialization at={started:.6f}"
     )
     with work_h5.checkpoint():
+        settings = UserSettings.current()
         initialize_output_h5(
             work_h5,
             holodoppler_source_file=(str(holodoppler_h5) if holodoppler_h5 is not None else None),
@@ -630,7 +614,6 @@ def _initialize_work_h5(
             ),
             holodoppler_source_h5=hd_source_h5,
             dopplerview_source_h5=dv_source_h5,
-            copy_hd_passthrough=settings.copy_hd_passthrough,
         )
         write_root_attributes(work_h5, {
             "pipeline_targets": list(target_names),

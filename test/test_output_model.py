@@ -320,7 +320,7 @@ def test_nonexposed_handoff_notifies_before_producer_returns_and_survives_later_
         )),))
         with pytest.raises(RuntimeError, match="later calculation failed"), managed_invocation(context):
             with _pipeline_checkpoint(model, context.state.raw, manager, owner="science") as outer:
-                StageGraphExecutor(graph, context, outer, _pipeline_checkpoint).run()
+                StageGraphExecutor(graph, context, outer.commit, _pipeline_checkpoint).run()
         assert [set(batch) for batch in batches] == [{"Scientific/value"}]
         assert model.records["Scientific/value"].committed
         assert batches[0]["Scientific/value"].attrs["unit"] == "Hz"

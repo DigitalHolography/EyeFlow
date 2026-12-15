@@ -16,6 +16,7 @@ from input_output.runs.layout import HoloRunLayout
 from input_output.output_manager import OutputManager, OutputType
 from pipeline_engine import ExecutionVariant, PipelineDescriptor, StageGraph, StageSpec, ProductSpec, current_pipeline_dag, handoff
 from pipeline_engine.execution.runtime import PipelineRunError, run_pipelines_to_output
+from pipeline_engine.product_exchange import ProductRequirement
 
 pytestmark = pytest.mark.usefixtures("inline_output_service")
 
@@ -214,25 +215,53 @@ def test_moments_and_bandratio_graphs_keep_handoffs_and_failures_isolated(tmp_pa
 def test_graph_report_waits_for_declared_artifacts_and_writes_intermediates_immediately(tmp_path, monkeypatch):
     monkeypatch.setattr("pipeline_engine.execution.background_artifacts.ProcessPoolExecutor", lambda **kwargs: ThreadPoolExecutor(max_workers=1))
     manager = _manager(tmp_path)
+    release_export = Event()
+    calls = []
 
     def produce(ctx):
         ctx.dag.handoff("metric", 7)
 
+    def export(snapshot, staged):
+        assert release_export.wait(5)
+        return [staged.write_png(np.ones((2, 2), dtype=np.uint8), "upstream.png")]
+
     def artifact(ctx):
         assert ctx.dag.require("metric") == 7
-        ctx.output.write_png(np.ones((2, 2), dtype=np.uint8), "upstream.png")
+        ctx.defer_artifacts("upstream", export, lambda snapshot: None)
+
+    def independent(ctx):
+        calls.append("independent")
+        ctx.dag.handoff("independent", 11)
+
+    def provide(ctx):
+        assert calls == ["independent"]
+        ctx.dag.handoff("info", 13)
+        release_export.set()
 
     def report(ctx):
+        assert ctx.dag.require("info") == 13
+        assert current_pipeline_dag() is ctx.dag
         assert manager.path_for(OutputType.PNG, "upstream.png").is_file()
         intermediate = ctx.output.write_png(np.zeros((2, 2), dtype=np.uint8), "report.png")
         assert intermediate.is_file()
+        calls.append("report")
 
     graph = StageGraph((
         StageSpec("producer", produce, products=(ProductSpec("metric"),)),
         StageSpec("figures", artifact, requires=("metric",), artifact=True),
-        StageSpec("report", report, after=("figures",), wait_for_artifacts=True),
+        StageSpec("report", report, requires=("info",), after=("figures",), wait_for_artifacts=True),
+        StageSpec("independent", independent, products=(ProductSpec("independent", "Local/value"),)),
     ))
-    _run(manager, [_descriptor("science", lambda ctx: graph)])
+    producer = StageGraph((StageSpec("provide", provide, products=(ProductSpec("info", "Peer/value", exposed=True),)),))
+    path = _run(manager, [
+        _descriptor("science", lambda ctx: graph, graph_factory=lambda **_: graph,
+                    product_requires=(ProductRequirement(alias="info", producer_pipeline="peer", product="info"),)),
+        _descriptor("peer", lambda ctx: producer, graph_factory=lambda **_: producer),
+    ])
+    assert calls == ["independent", "report"]
+    with h5py.File(path) as output:
+        assert output["Local/value"][()] == 11
+        assert output["Peer/value"][()] == 13
 
 
 def test_handoff_cannot_replace_a_parent_of_an_already_committed_dataset(tmp_path):

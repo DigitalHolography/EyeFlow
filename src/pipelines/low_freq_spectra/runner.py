@@ -1,8 +1,10 @@
 """Executable spectral stages and once-per-run orchestration."""
 
+from collections.abc import Iterable
 from functools import partial
 
 from input_output.schema import EyeFlowOutputPaths
+from pipeline_engine import PipelineContext
 from pipeline_engine.stage_graph import StageGraph, StageSpec, ProductSpec
 from pipeline_engine.stage_graph import InputAccess, InputUse
 from pipelines.topology_core.runner import optional_capillary_zones
@@ -61,6 +63,9 @@ def _calibration(ctx):
 
 def _spatial(ctx):
     spectra = ctx.inputs.hd.as_holodoppler().spectrograms()
+    if spectra is None:
+        ctx.dag.handoff("spatial", {})
+        return
     try:
         values = preprocess_spectrograms(spectra, optional_capillary_zones(ctx))
     except (KeyError, TypeError, ValueError) as exc:
@@ -109,24 +114,28 @@ def _figures(ctx):
         export_spectrogram_figures(ctx.output, dt_seconds=dt)
 
 
-def spectral_graph(*, options=()):
+def spatial_spectra_graph(*, options: Iterable[str] = ()) -> StageGraph:
+    return StageGraph((
+        StageSpec("spatial", _spatial, products=(ProductSpec("spatial", pack=_packed, exposed=True),),
+                  inputs=(InputUse("hd.spectrograms", InputAccess.STREAM),)),
+    ))
+
+
+def spectral_graph(*, options: Iterable[str] = ()) -> StageGraph:
     product = lambda name: (ProductSpec(name, pack=_packed),)
     return StageGraph((
         StageSpec("source", _source, products=(ProductSpec("source"),),
                   inputs=(InputUse("hd.spectrograms", InputAccess.METADATA, optional=True),)),
         StageSpec("sampling", _sampling, requires=("source",), products=product("sampling")),
         StageSpec("calibration", _calibration, requires=("source", "sampling"), products=product("calibration")),
-        StageSpec("spatial", _spatial, requires=("source",), products=product("spatial"),
-                  # This selected stage always consumes a valid present video.
-                  # Absence remains the source stage's existing skip path.
-                  inputs=(InputUse("hd.spectrograms", InputAccess.STREAM),)),
-        StageSpec("beats", _beats, requires=("spatial",), optional_requires=("calibration",), products=product("beats")),
+        StageSpec("beats", _beats, requires=("source", "spatial"), optional_requires=("calibration",), products=product("beats")),
         StageSpec("qc", _qc, requires=("spatial",), optional_requires=("beats",), products=product("qc")),
-        StageSpec("figures", _figures, requires=("spatial",), optional_requires=("calibration", "beats", "qc"), artifact=True),
+        StageSpec("figures", _figures, requires=("source", "spatial"),
+                  optional_requires=("calibration", "beats", "qc"), artifact=True),
     ))
 
 
-def run_low_freq_spectra(ctx):
+def run_low_freq_spectra(ctx: PipelineContext) -> StageGraph:
     from pipeline_engine.context import require_managed_runtime
     require_managed_runtime(ctx, "low_freq_spectra")
     return spectral_graph(options=ctx.options_for("low_freq_spectra"))

@@ -9,16 +9,21 @@ from input_output.readers.nodes import is_group
 INHERITED_PROVENANCE_KEYS_ATTR = "inherited_provenance_keys"
 PROCESSING_SUMMARY_KEYS = frozenset({
     "velocity_estimation_method", "velocity_inpainting_radius", "velocity_unit",
+    "velocity_background_mask_operation", "velocity_background_mask_radius_px",
+    "velocity_inpainting_working_peak",
+    "velocity_conversion_mode", "velocity_conversion_coefficient", "velocity_conversion_formula",
 })
-_WORKFLOW_SOURCE_KEYS = {
+_WORKFLOW_SUMMARY_KEYS = {
     "ProcessingMoments": frozenset({"moment0_source_path", "moment2_source_path"}),
-    "ProcessingBandRatio": frozenset({"band_lf_source_path", "band_hf_source_path"}),
+    "ProcessingBandRatio": frozenset({
+        "band_lf_source_path", "band_hf_source_path", "velocity_background_mask_dilation_radius_px",
+    }),
 }
 
 
 def processing_summary_keys(root: str) -> frozenset[str]:
-    """Keep source paths specific to the workflow that consumes them."""
-    return PROCESSING_SUMMARY_KEYS | _WORKFLOW_SOURCE_KEYS.get(root.strip("/"), frozenset())
+    """Include the sources and parameters specific to each workflow."""
+    return PROCESSING_SUMMARY_KEYS | _WORKFLOW_SUMMARY_KEYS.get(root.strip("/"), frozenset())
 
 
 def inherited_provenance(h5obj: h5py.Group | h5py.Dataset) -> dict[str, object]:
@@ -36,7 +41,7 @@ def inherited_provenance(h5obj: h5py.Group | h5py.Dataset) -> dict[str, object]:
         group = group.parent
     result = {}
     for group in reversed(groups):
-        if group.name.strip("/") in _WORKFLOW_SOURCE_KEYS:
+        if group.name.strip("/") in _WORKFLOW_SUMMARY_KEYS:
             result.update({
                 key: group.attrs[key]
                 for key in processing_summary_keys(group.name)

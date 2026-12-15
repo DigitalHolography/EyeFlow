@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from calculations.topology import OpticDisc, capillary_analysis_zones
+from app_settings import UserSettings
+from calculations.topology import capillary_analysis_zones
 from calculations.topology.capillary import (
     GAPS_CUTOFF_DIAMETER_WIDTH_FRACTION,
     capillary_disc_support,
 )
-from calculations.topology.optic_disc import DEFAULT_OPTIC_DISC_DIAMETER_MM
+from calculations.topology.morphology import (
+    DEFAULT_BACKGROUND_MASK_RADIUS_PX,
+    dilate_background_mask,
+    erode_background_mask,
+)
 from calculations.vessel_segments.sampling import (
     SegmentSamplingPlan,
     prepare_sampling_plans,
@@ -32,29 +38,55 @@ from utils.logger import Logger
 
 from .gap_masks import gaps_from_m0ff
 from .outputs import (
+    VesselNeighborhoods,
+    optic_disc_mask_provenance,
     pack_capillary_analysis_zones,
     pack_gap_mask,
     pack_topology_outputs,
     pack_rotated_segment_masks,
+    pack_vessel_neighborhoods,
 )
+
+if TYPE_CHECKING:
+    from pipeline_engine import PipelineContext
 
 TOPOLOGY_CORE_STATE = "topology_core.prepared"
 CAPILLARY_ANALYSIS_ZONES_STATE = "topology_core.capillary_analysis_zones"
 _TOPOLOGY_WINDOW_SIZE_PERCENTILE_KEPT = 0.95
 
 
-def _inputs(ctx):
+def _inputs(ctx: PipelineContext) -> None:
     ctx.dag.handoff("inputs", InvocationResource(load_vessel_topology_inputs(ctx)))
 
 
 def _gaps(ctx):
-    inputs = ctx.dag.require("inputs")
-    legacy, disc = _prepare_capillary_zones(inputs)
-    zones, outputs = _prepare_gap_masks(ctx, inputs, legacy, disc)
+    segmentation = ctx.dag.require("inputs").segmentation
+    optic_disc = segmentation.optic_disc
+    optic_disc_mask = optic_disc.mask_for(segmentation.vessels.artery.shape)
+    legacy = _prepare_capillary_zones(segmentation.vessels, optic_disc_mask)
+    zones, outputs = _prepare_gap_masks(ctx, legacy, optic_disc, optic_disc_mask)
     if legacy is not None:
-        outputs.update(pack_capillary_analysis_zones(legacy, disc))
+        outputs.update(pack_capillary_analysis_zones(legacy, optic_disc))
     accepted_zones, _ = ctx.dag.handoff("gaps", (zones, outputs))
     ctx.state.set(CAPILLARY_ANALYSIS_ZONES_STATE, accepted_zones)
+
+
+def _vessel_neighborhoods(ctx):
+    vessels = ctx.dag.require("inputs").segmentation.vessels
+    artery, vein = vessels.artery, vessels.vein
+    radius = DEFAULT_BACKGROUND_MASK_RADIUS_PX
+    masks = VesselNeighborhoods(
+        artery_outer=dilate_background_mask(artery, radius) ^ artery,
+        artery_inner=erode_background_mask(artery, radius) ^ artery,
+        vein_outer=dilate_background_mask(vein, radius) ^ vein,
+        vein_inner=erode_background_mask(vein, radius) ^ vein,
+    )
+    ctx.dag.handoff("vessel_neighborhoods", masks)
+    if ctx.output.available:
+        ctx.output.write_png(masks.artery_outer, "masks/outer_neighborhood_artery.png")
+        ctx.output.write_png(masks.artery_inner, "masks/inner_neighborhood_artery.png")
+        ctx.output.write_png(masks.vein_outer, "masks/outer_neighborhood_vein.png")
+        ctx.output.write_png(masks.vein_inner, "masks/inner_neighborhood_vein.png")
 
 
 def _sampling(ctx):
@@ -68,7 +100,7 @@ def _sampling(ctx):
     )
     ring_settings = segmentation.optic_disc.annulus_geometry(
         tuple(int(size) for size in topology_reference.shape[-2:]),
-        number_of_radii_in_half_diagonal=ctx.settings.number_of_radii_in_half_diagonal,
+        number_of_radii_in_half_diagonal=UserSettings.current().number_of_radii_in_half_diagonal,
     )
     prepared = prepare_sampling_plans(
         {
@@ -88,21 +120,32 @@ def _sampling(ctx):
         name: resolve_segment_rotations(topology, topology_reference)
         for name, topology in prepared.items()
     }
+    if ctx.pipeline_scheduled("spatial_gradient_moment0"):
+        for topology in prepared.values():
+            topology.freeze_spatial_fingerprint()
     accepted = ctx.dag.handoff("topology", prepared)
     ctx.state.set(TOPOLOGY_CORE_STATE, accepted)
 
 
-def _pack_topology(prepared, ctx):
+def _pack_topology(
+    prepared: Mapping[str, SegmentSamplingPlan],
+    ctx: PipelineContext,
+) -> dict[str, object]:
     inputs = ctx.dag.require("inputs")
-    vessels = inputs.segmentation.vessels
-    outputs = pack_topology_outputs(vessels.artery, vessels.vein, inputs.segmentation.optic_disc,
-                                    prepared, inputs.holodoppler.pixel_pitch)
+    segmentation = inputs.segmentation
+    outputs = pack_topology_outputs(
+        segmentation.vessels.artery,
+        segmentation.vessels.vein,
+        segmentation.optic_disc,
+        prepared,
+        inputs.pixel_pitch,
+    )
     if "segment_velocity_maps" in ctx.options_for("velocity_analysis"):
         outputs.update(pack_rotated_segment_masks(prepared))
     return outputs
 
 
-def topology_graph(*, options=()):
+def topology_graph(*, options: Iterable[str] = ()) -> StageGraph:
     return StageGraph((
         StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),), inputs=(
             InputUse("hd.metadata", InputAccess.SMALL),
@@ -111,6 +154,9 @@ def topology_graph(*, options=()):
             InputUse("dv.vessels", InputAccess.SMALL),
             InputUse("dv.optional_segmentation", InputAccess.SMALL, optional=True),
         )),
+        StageSpec("vessel_neighborhoods", _vessel_neighborhoods, requires=("inputs",),
+                  products=(ProductSpec("vessel_neighborhoods", pack=pack_vessel_neighborhoods,
+                                        exposed=True),)),
         StageSpec("gaps", _gaps, requires=("inputs",),
                   # A present flat-field video is always consumed by this stage.
                   # Its existing missing-video fallback remains in _prepare_gap_masks.
@@ -123,12 +169,12 @@ def topology_graph(*, options=()):
     ))
 
 
-def run_topology_core(ctx):
+def run_topology_core(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "topology_core")
     return topology_graph(options=ctx.options_for("topology_core"))
 
 
-def _prepare_gap_masks(ctx, inputs, legacy, optic_disc):
+def _prepare_gap_masks(ctx, legacy, optic_disc, optic_disc_mask):
     schema = EyeFlowOutputPaths.active().segmentation
     volume = ctx.inputs.hd.as_holodoppler().moment0ff()
     outputs = {}
@@ -141,7 +187,7 @@ def _prepare_gap_masks(ctx, inputs, legacy, optic_disc):
         )
         combined = None if legacy is None else legacy.copy()
     else:
-        expected_shape = inputs.segmentation.vessels.artery.shape
+        expected_shape = optic_disc_mask.shape
         if tuple(volume.shape[-2:]) != expected_shape:
             raise ValueError(
                 f"moment0ff spatial shape {volume.shape[-2:]} does not match "
@@ -151,22 +197,11 @@ def _prepare_gap_masks(ctx, inputs, legacy, optic_disc):
         attrs["source_path"] = volume.name
         outputs.update(pack_gap_mask(mask, schema.gaps_from_m0ff, attrs))
         sources.append(f"/{schema.gaps_from_m0ff}")
-        # Persisted inputs are white-gap masks. OR their vessel/exclusion
-        # complements first, then invert: a gap must be present in both inputs.
-        combined = mask if legacy is None else ~(~legacy | ~mask)
+        if legacy is None:
+            combined = mask & capillary_disc_support(optic_disc_mask)
+        else:
+            combined = legacy & mask
     if combined is not None:
-        combined = combined & capillary_disc_support(optic_disc.mask_for(combined.shape))
-        disc_attrs = {
-            "cutoff_disc_center": "image_center",
-            "cutoff_disc_diameter_width_fraction": GAPS_CUTOFF_DIAMETER_WIDTH_FRACTION,
-            "cutoff_disc_diameter_pixels": GAPS_CUTOFF_DIAMETER_WIDTH_FRACTION * combined.shape[1],
-            "optic_disc_mask_source": (
-                "frame_center_1.91_mm_diameter_fallback"
-                if optic_disc.is_fallback else "dopplerview_segmentation"
-            ),
-        }
-        if optic_disc.is_fallback:
-            disc_attrs["optic_disc_fallback_diameter_mm"] = DEFAULT_OPTIC_DISC_DIAMETER_MM
         outputs.update(pack_gap_mask(combined, schema.gaps, {
             "definition": (
                 "NOT ((NOT Legacy) OR (NOT GapsFromM0ff)) "
@@ -177,14 +212,15 @@ def _prepare_gap_masks(ctx, inputs, legacy, optic_disc):
             "combination_domain": "vessel_exclusion_masks_before_gap_inversion",
             "equivalent_gap_operation": "AND",
             "legacy_fallback": volume is None,
-            **disc_attrs,
+            "cutoff_disc_center": "image_center",
+            "cutoff_disc_diameter_width_fraction": GAPS_CUTOFF_DIAMETER_WIDTH_FRACTION,
+            "cutoff_disc_diameter_pixels": GAPS_CUTOFF_DIAMETER_WIDTH_FRACTION * combined.shape[1],
+            **optic_disc_mask_provenance(optic_disc),
         }))
     return combined, outputs
 
 
-def _prepare_capillary_zones(inputs) -> tuple[np.ndarray | None, OpticDisc]:
-    segmentation = inputs.segmentation
-    vessels = segmentation.vessels
+def _prepare_capillary_zones(vessels, optic_disc_mask) -> np.ndarray | None:
     missing = [
         f"/{path}"
         for path, mask in (
@@ -193,27 +229,18 @@ def _prepare_capillary_zones(inputs) -> tuple[np.ndarray | None, OpticDisc]:
         )
         if mask is None
     ]
-    optic_disc = segmentation.optic_disc
-    image_shape = vessels.artery.shape
-    # Both legacy support and the final OR use exactly the same disc geometry,
-    # including when the DV vessel masks required by Legacy are absent.
-    if optic_disc.mask is None:
-        optic_disc = OpticDisc.centered_fallback(
-            image_shape,
-            pixel_pitch_mm=inputs.holodoppler.pixel_pitch.isotropic_mm,
-        )
     if missing:
         Logger.log_warning(
             "Omitting legacy capillary analysis zones: missing DopplerView masks "
             + ", ".join(missing)
             + ". Existing vessel analyses remain available."
         )
-        return None, optic_disc
+        return None
     return capillary_analysis_zones(
         vessels.retinal_vessel_mask,
-        optic_disc.mask_for(image_shape),
+        optic_disc_mask,
         vessels.choroid_vessel_mask,
-    ), optic_disc
+    )
 
 
 def optional_capillary_zones(ctx) -> np.ndarray | None:

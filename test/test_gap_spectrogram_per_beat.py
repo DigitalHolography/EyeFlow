@@ -326,7 +326,8 @@ def test_low_frequency_spectra_are_selectable_and_run_only_when_selected():
     assert descriptors["velocity"].dag_requires == ()
     dag = PipelineDAG(available)
     assert dag.dependencies_of("velocity") == ()
-    assert set(dag.dependencies_of("low_freq_spectra")) == {"velocity", "topology_core"}
+    assert set(dag.dependencies_of("low_freq_spectra")) == {"velocity", "spatial_spectra"}
+    assert dag.dependencies_of("spatial_spectra") == ("topology_core",)
     for target in ("velocity_analysis", "spatial_gradient_moment0"):
         names = dag.resolve_targets([target]).names
         assert names.index("velocity") < names.index(target)

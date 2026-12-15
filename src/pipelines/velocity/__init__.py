@@ -1,6 +1,6 @@
 """Hidden core pipeline for velocity estimation and cardiac-cycle timing."""
 
-from pipeline_engine import pipeline
+from pipeline_engine import PipelineContext, StageGraph, pipeline
 
 from .models import RetinalVelocity, VelocityWorkflows
 from .runner import (
@@ -24,7 +24,7 @@ from .runner import (
     visibility="hidden",
     produces_execution_variants=True,
 )
-def run(ctx) -> None:
+def run(ctx: PipelineContext) -> StageGraph:
     return run_velocity(ctx)
 
 

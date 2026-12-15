@@ -1,6 +1,6 @@
 """Selectable blood-volume-rate products."""
 
-from pipeline_engine import PipelineOption, pipeline
+from pipeline_engine import PipelineContext, PipelineOption, StageGraph, pipeline
 
 from .runner import run_blood_volume_rate, blood_volume_rate_graph
 
@@ -31,7 +31,7 @@ from .runner import run_blood_volume_rate, blood_volume_rate_graph
     input_slot="both",
     default_selected=True,
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     return run_blood_volume_rate(ctx)
 
 
