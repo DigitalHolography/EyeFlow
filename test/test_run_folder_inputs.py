@@ -6,7 +6,7 @@ import pytest
 from test_run_service import _descriptor
 from test_stem_list_inputs import _write_companion_h5_files
 
-from input_output import discover_run_inputs, holo_input_status, is_run_directory
+from input_output import discover_run_inputs, holo_input_status, is_run_directory, run_input_key
 from pipeline_engine.execution.run_service import expand_run_inputs, resolve_run_spec
 
 
@@ -60,6 +60,37 @@ def test_cli_expansion_and_output_routing_do_not_add_an_extra_run_directory(tmp_
                                 output_root=tmp_path / "results", settings=UserSettings(values={}))
     assert spec.requests[0].output_manager.layout.ef_dir == tmp_path / "results/scan/scan_EF"
     assert spec.requests[0].output_manager.layout.input_path == folder
+
+
+def test_marker_inside_run_folder_resolves_once_from_file_folder_and_list(tmp_path):
+    folder = _run_folder(tmp_path)
+    holo = folder / "scan.holo"
+    holo.touch()
+    path_list = tmp_path / "inputs.txt"
+    path_list.write_text('"scan/scan.holo"\n', encoding="utf-8")
+
+    assert holo_input_status(holo) == holo_input_status(folder)
+    assert run_input_key(holo) == run_input_key(folder)
+    assert discover_run_inputs(folder) == [holo]
+    with expand_run_inputs(tmp_path) as expanded:
+        assert expanded.paths == (holo,)
+        assert expanded.batch_root == tmp_path
+
+    for path in (holo, folder, path_list):
+        spec = resolve_run_spec(input_paths=[path], target_names=["sample"],
+                                pipelines=[_descriptor()], settings=UserSettings(values={}),
+                                output_root=tmp_path / "results")
+        request, = spec.requests
+        assert request.input_layout.input_path == (folder if path == folder else holo)
+        assert request.input_layout.root_dir == folder
+        assert request.hd_h5 == folder / "scan_HD/h5/scan_HD_output.h5"
+        assert request.dv_h5 == folder / "scan_DV/h5/scan_DV.h5"
+        assert request.output_manager.layout.ef_dir == tmp_path / "results/scan/scan_EF"
+
+    sibling = tmp_path / holo.name
+    sibling.touch()
+    assert run_input_key(sibling) == run_input_key(holo)
+    assert discover_run_inputs(folder) == discover_run_inputs(tmp_path) == [sibling]
 
 
 def test_discovery_defers_hdf5_validation_and_keeps_existing_outputs_safe(tmp_path):

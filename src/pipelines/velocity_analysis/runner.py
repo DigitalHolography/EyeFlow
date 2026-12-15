@@ -1,5 +1,6 @@
 """Executable velocity analysis and its shared scientific input adapters."""
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
@@ -7,6 +8,7 @@ from time import perf_counter
 
 import numpy as np
 
+from app_settings import UserSettings
 from calculations.blood_flow_velocity import (
     PerBeatAnalysisInput,
     PerBeatAnalysisResult,
@@ -15,9 +17,11 @@ from calculations.blood_flow_velocity import (
 from calculations.topology import AnnulusGeometry
 from data_manager import InvocationResource
 from input_output import EyeFlowOutputPaths
-from pipeline_engine import InputAccess, InputUse, ProductSpec, StageGraph, StageSpec
+from pipeline_engine import InputAccess, InputUse, PipelineContext, ProductSpec, StageGraph, StageSpec
+from pipeline_engine.planning.base import PipelineSelection
 from pipeline_engine.context import require_managed_runtime
 from pipeline_engine.data.storage import segment_map_scratch_options
+from pipelines.topology_core.outputs import VesselNeighborhoods
 from pipelines.topology_core.runner import prepared_topologies
 from pipelines.velocity.models import RetinalVelocity
 from pipelines.velocity.runner import velocity
@@ -34,6 +38,8 @@ from .artifacts import (
     export_pulse_pngs,
     export_rotated_mean_pngs,
 )
+from .artifacts.cross_sections import export_rotated_mean_snapshot, snapshot_rotated_mean_pngs
+from .artifacts.figures.flow_gifs import export_velocity_flow_gifs
 from .artifacts.figures.signal_inputs import temporal_mean_image
 from .models import VelocityAnalysis, VelocitySegmentResult
 from .outputs import (
@@ -50,14 +56,25 @@ from .sources import VelocityAnalysisSourceData, load_velocity_analysis_source_d
 
 
 VELOCITY_ANALYSIS_STATE = "velocity_analysis"
+_SEGMENT_OPTIONS = frozenset({
+    "segments", "segment_velocity_maps", "velocity_profiles", "velocity_profile_analysis",
+    "velocity_profile_fft", "quadrants",
+})
 
 
-def velocity_analysis_graph(*, options=(), selection=None, segments_required=None, pulse_figures=True):
+def velocity_analysis_graph(
+    *,
+    options: Iterable[str] = (),
+    selection: PipelineSelection | PipelineContext | None = None,
+    segments_required: bool | None = None,
+    pulse_figures: bool = True,
+) -> StageGraph:
     if selection is not None:
         segments_required = _segments_required(selection)
         pulse_figures = _pulse_pngs_required(selection)
     options = set(options)
-    has_segments = bool(options) if segments_required is None else segments_required
+    has_segments = bool(options & _SEGMENT_OPTIONS) if segments_required is None else segments_required
+    flow_gifs = "velocity_flow_gifs" in options
     packed = lambda value, ctx: value
     stages = [StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),))]
     if has_segments:
@@ -85,20 +102,24 @@ def velocity_analysis_graph(*, options=(), selection=None, segments_required=Non
         stages.append(StageSpec("quadrants", _quadrants, requires=("analysis", "waveform_inputs"), products=(ProductSpec("quadrants", pack=packed),)))
     stages.append(StageSpec("publish", _publish_analysis, requires=("analysis", "waveform_inputs")))
     if has_segments:
-        stages.append(StageSpec("segment_figures", _segment_figures, requires=("inputs", "segments"), artifact=True))
+        stages.append(StageSpec("branch_figures", _branch_figures, requires=("inputs", "segments"), artifact=True))
         stages.append(StageSpec("signal_figures", _signal_figures, requires=("waveform_inputs",), artifact=True))
-    if pulse_figures:
+    if pulse_figures or flow_gifs:
         stages.append(StageSpec(
-            "pulse_figures", _pulse_figures, requires=("analysis", "waveform_inputs", "continuous"),
+            "pulse_figures", partial(_pulse_figures, pngs=pulse_figures, gifs=flow_gifs),
+            requires=("analysis", "waveform_inputs", "continuous", "vessel_neighborhoods"),
             artifact=True, inputs=(InputUse("hd.moment0ff", InputAccess.SEQUENTIAL, optional=True),),
         ))
     if "segment_velocity_maps" in options:
         stages.append(StageSpec("map_videos", _map_videos,
                                 requires=("analysis", "maps", "map_video_ranges"), artifact=True))
+    if has_segments:
+        stages.append(StageSpec("segment_figures", _segment_figures, requires=("segments",),
+                                optional_requires=("waveform_inputs",), artifact=True))
     return StageGraph(tuple(stages))
 
 
-def run_velocity_analysis(ctx):
+def run_velocity_analysis(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "velocity_analysis")
     return velocity_analysis_graph(options=ctx.options_for("velocity_analysis"),
                                    selection=ctx)
@@ -108,17 +129,16 @@ def _inputs(ctx):
     ctx.require_inputs("hd", "dv")
     retinal = velocity(ctx)
     source = load_velocity_analysis_source_data(ctx)
-    harmonic_count = ctx.settings.band_limited_harmonics
-    attrs = _context_attrs(source, retinal, harmonic_count, "eyeflow_velocity_analysis",
+    attrs = _context_attrs(source, retinal, "eyeflow_velocity_analysis",
                            prepared_topologies(ctx)["artery"].native.ring_settings,
                            retinal.cardiac_cycle_source)
-    ctx.dag.handoff("inputs", (retinal, InvocationResource(source), harmonic_count, attrs))
+    ctx.dag.handoff("inputs", (retinal, InvocationResource(source), attrs))
 
 
 def _segments(ctx):
-    retinal, source, _, _ = ctx.dag.require("inputs")
+    retinal, source, _ = ctx.dag.require("inputs")
     artery, vein = _build_segments(ctx, retinal, source, segments_required=True)
-    dt = float(source.source.holodoppler.timing.dt_seconds)
+    dt = float(source.source.timing.dt_seconds)
     segments = tuple(replace(value, filtered_signal=lowpass_velocity_signals(
         value.profile.segment_signal, dt_seconds=dt)) if value is not None else None
         for value in (artery, vein))
@@ -126,10 +146,11 @@ def _segments(ctx):
 
 
 def _per_beat(has_segments, ctx):
-    retinal, source, harmonics, attrs = ctx.dag.require("inputs")
+    retinal, source, attrs = ctx.dag.require("inputs")
     artery, vein = ctx.dag.require("segments") if has_segments else (None, None)
     with _logged_stage("shared per-beat velocity analysis"):
-        result = _run_velocity_per_beat_analysis(retinal, source, artery, vein, harmonic_count=harmonics)
+        result = _run_velocity_per_beat_analysis(retinal, source, artery, vein)
+    attrs = {**attrs, "band_limited_harmonics": int(result.band_limited_harmonics)}
     analysis = VelocityAnalysis(retinal, InvocationResource(source), artery, vein, result, attrs)
     accepted = ctx.dag.handoff("analysis", analysis)
     ctx.state.set(VELOCITY_ANALYSIS_STATE, accepted)
@@ -197,22 +218,47 @@ def _quadrants(ctx):
         analysis.source_data, analysis.artery_segments, analysis.vein_segments, velocity=analysis.velocity))
 
 
-def _segment_figures(ctx):
+def _branch_figures(ctx: PipelineContext) -> None:
     if not ctx.output.available:
         return
-    _, source, _, _ = ctx.dag.require("inputs")
+    _, source, _ = ctx.dag.require("inputs")
     for name, segments in zip(("artery", "vein"), ctx.dag.require("segments")):
         if segments is None:
             continue
-        export_rotated_mean_pngs(ctx.output, segments, "arteries" if name == "artery" else "veins")
         _export_branch_identity_debug(ctx, segments, source.source.segmentation.optic_disc.center,
             segments.profile.topology.native.ring_settings, name)
 
 
-def _pulse_figures(ctx):
+def _segment_figures(ctx: PipelineContext) -> None:
+    if not ctx.output.available:
+        return
+    segments = {name: result for name, result in zip(("arteries", "veins"), ctx.dag.require("segments"))
+                if result is not None}
+    if not segments:
+        return
+    if ctx.can_defer_artifacts:
+        ctx.defer_artifacts("rotated_mean", export_rotated_mean_snapshot,
+                            partial(snapshot_rotated_mean_pngs, segments=segments))
+    else:
+        for name, result in segments.items():
+            export_rotated_mean_pngs(ctx.output, result, name)
+
+
+def _pulse_figures(ctx, *, pngs=True, gifs=False):
+    if not ctx.output.available:
+        return
     analysis = ctx.dag.require("analysis")
-    with _optional_artifact_export("pulse-analysis PNG"):
-        _export_pulse_pngs(ctx, analysis, analysis.per_beat_result)
+    neighborhoods = ctx.dag.require("vessel_neighborhoods")
+    background = _moment0ff_background(ctx, analysis.velocity.maps.section_mask.shape)
+    if pngs:
+        with _optional_artifact_export("pulse-analysis PNG"):
+            _export_pulse_pngs(ctx, analysis, background, neighborhoods)
+    if gifs:
+        with _optional_artifact_export("velocity flow GIF"), _logged_stage("velocity flow GIF export"):
+            export_velocity_flow_gifs(
+                ctx.output, analysis, moment0ff_average=background,
+                vessel_neighborhoods=neighborhoods,
+            )
 
 
 def _map_videos(ctx):
@@ -252,7 +298,7 @@ def _optional_artifact_export(label):
         Logger.log_warning(f"Failed {label} export; calculated HDF5 results retained: {exc}")
 
 
-def _segments_required(ctx) -> bool:
+def _segments_required(ctx: PipelineContext | PipelineSelection) -> bool:
     """Return whether the canonical segment analysis must run."""
     from pipelines.blood_volume_rate.selection import (
         selected_blood_volume_rate_methods,
@@ -265,14 +311,7 @@ def _segments_required(ctx) -> bool:
         return True
     if ctx.pipeline_scheduled("lowrank_waveform_decomposition"):
         return True
-    if ctx.pipeline_scheduled("velocity_analysis") and {
-        "segments",
-        "segment_velocity_maps",
-        "velocity_profiles",
-        "velocity_profile_analysis",
-        "velocity_profile_fft",
-        "quadrants",
-    } & ctx.options_for("velocity_analysis"):
+    if ctx.pipeline_scheduled("velocity_analysis") and _SEGMENT_OPTIONS & ctx.options_for("velocity_analysis"):
         return True
     if ctx.pipeline_scheduled("waveform_shape_metrics") and {
         "segments",
@@ -285,7 +324,7 @@ def _segments_required(ctx) -> bool:
     )
 
 
-def _pulse_pngs_required(ctx) -> bool:
+def _pulse_pngs_required(ctx: PipelineContext | PipelineSelection) -> bool:
     return ctx.pipeline_targeted("velocity_analysis") or ctx.pipeline_scheduled("pdf_report")
 
 
@@ -325,10 +364,8 @@ def _run_velocity_per_beat_analysis(
     source_data: VelocityAnalysisSourceData,
     artery_segments: VelocitySegmentResult | None,
     vein_segments: VelocitySegmentResult | None,
-    *,
-    harmonic_count: int,
 ) -> PerBeatAnalysisResult:
-    timing = source_data.source.holodoppler.timing
+    timing = source_data.source.timing
     arterial_velocity_signal, venous_velocity_signal = _raw_velocity_signals_for_per_beat(retinal)
     artery_segment_signal = _waveform_segment_input(artery_segments)
     vein_segment_signal = _waveform_segment_input(vein_segments)
@@ -340,7 +377,7 @@ def _run_velocity_per_beat_analysis(
                 retinal.cycle_boundary_indexes,
                 dtype=np.int32,
             ),
-            band_limited_harmonics=harmonic_count,
+            band_limited_harmonics=UserSettings.current().band_limited_harmonics,
             cardiac_cycle=retinal.cardiac_cycle.spectral,
             dt_seconds=timing.dt_seconds,
             arterial_velocity_segments=artery_segment_signal,
@@ -478,17 +515,18 @@ def _export_branch_identity_debug(
     )
 
 
-def _export_pulse_pngs(ctx, analysis: VelocityAnalysis, per_beat_result) -> None:
-    if not ctx.output.available:
-        return
+def _export_pulse_pngs(
+    ctx, analysis: VelocityAnalysis, moment0ff_average: np.ndarray | None,
+    neighborhoods: VesselNeighborhoods,
+) -> None:
     with _logged_stage("pulse-analysis PNG export"):
         from input_output.writers.png import REPORT_IMAGES_STATE
 
         report_images = {}
-        moment0ff_average = _moment0ff_background(ctx, analysis.velocity.maps.section_mask.shape)
         export_pulse_pngs(
-            ctx.output, analysis, per_beat_result,
+            ctx.output, analysis, analysis.per_beat_result,
             report_images=report_images, moment0ff_average=moment0ff_average,
+            vessel_neighborhoods=neighborhoods,
         )
         ctx.state.set(REPORT_IMAGES_STATE, report_images)
 
@@ -502,9 +540,19 @@ def _moment0ff_background(ctx, spatial_shape: tuple[int, int]) -> np.ndarray | N
             raise ValueError(f"expected nonempty frames with spatial shape {spatial_shape}, got {volume.shape}")
         if volume.dtype.kind not in "iuf":
             raise TypeError(f"expected real numeric intensities, got {volume.dtype}")
+        cache = getattr(ctx, "computation_cache", None)
+        dataset_id = getattr(volume, "id", None)
+        key = ("velocity_analysis.moment0ff_background", dataset_id, spatial_shape)
+        if cache is None or dataset_id is None:
+            key = None
+        if key is not None and key in cache:
+            return cache[key]
         background = temporal_mean_image(volume)
         if not np.isfinite(background).any():
             raise ValueError("no finite intensities")
+        if key is not None:
+            background.setflags(write=False)
+            cache[key] = background
     except (KeyError, OSError, TypeError, ValueError) as exc:
         Logger.log_warning(f"Cannot use HD moment0ff for vessel-map backgrounds: {exc}")
         return None
@@ -525,7 +573,6 @@ def _logged_stage(label: str):
 def _context_attrs(
     source_data: VelocityAnalysisSourceData,
     velocity: RetinalVelocity,
-    harmonic_count: int,
     analysis_source: str,
     ring_settings: AnnulusGeometry,
     cardiac_cycle_detection_source: str,
@@ -563,7 +610,6 @@ def _context_attrs(
         "venous_velocity_signal_path": (analysis_paths.retinal_vein_velocity_signal),
         "systolic_peak_indexes_path": analysis_paths.beat_indices,
         "cycle_duration_seconds_path": (output_paths.cardiac_cycle.systolic_cycle_duration_seconds),
-        "band_limited_harmonics": int(harmonic_count),
         "filter_velocity_signals": True,
         "velocity_signal_lowpass_hz": float(DEFAULT_VELOCITY_SIGNAL_LOWPASS_HZ),
         "cardiac_cycle_detection_source": cardiac_cycle_detection_source,

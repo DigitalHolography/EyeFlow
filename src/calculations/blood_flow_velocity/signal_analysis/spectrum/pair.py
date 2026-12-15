@@ -109,15 +109,17 @@ def correlation_data(
     max_idx = int(np.nanargmax(cross))
     fs = 1.0 / dt_seconds
     nperseg = min(64, a.size)
-    freqs, coherence = signal.coherence(
-        a,
-        v,
-        fs=fs,
-        window=np.hamming(nperseg),
-        nperseg=nperseg,
-        noverlap=None,
-        nfft=max(256, nperseg),
-    )
+    # SciPy's coherence is undefined where either Welch spectrum has zero power.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        freqs, coherence = signal.coherence(
+            a,
+            v,
+            fs=fs,
+            window=np.hamming(nperseg),
+            nperseg=nperseg,
+            noverlap=None,
+            nfft=max(256, nperseg),
+        )
     if cardiac_cycle is None:
         cardiac_cycle = spectrum_signal_analysis(a, dt_seconds, systole_count)
     heart_rate = cardiac_cycle.heart_rate_hz
@@ -144,7 +146,8 @@ def transfer_function(
     n = max(np.asarray(input_signal).size, 1) * 10
     input_fft = np.fft.fft(nan_to_mean(input_signal), n)
     output_fft = np.fft.fft(nan_to_mean(output_signal), n)
-    transfer = output_fft / np.where(np.abs(input_fft) == 0, np.nan + 0j, input_fft)
+    transfer = np.full_like(input_fft, complex(np.nan, np.nan))
+    np.divide(output_fft, input_fft, out=transfer, where=input_fft != 0)
     freqs = np.fft.fftfreq(n, d=dt_seconds)
     order = np.argsort(freqs)
     return TransferData(freqs[order].astype(np.float32), transfer[order].astype(np.complex64))
@@ -189,7 +192,11 @@ def delay_fit_analysis(
 def gamma_0(coherence: np.ndarray, frequencies: np.ndarray, heart_rate_hz: float) -> float:
     if not np.isfinite(heart_rate_hz):
         return np.nan
-    valid = (frequencies < heart_rate_hz + 0.3) & (frequencies > heart_rate_hz - 0.3)
+    valid = (
+        (frequencies < heart_rate_hz + 0.3)
+        & (frequencies > heart_rate_hz - 0.3)
+        & ~np.isnan(coherence)
+    )
     if not np.any(valid):
         return np.nan
-    return float(np.nanmean(coherence[valid]))
+    return float(np.mean(coherence[valid]))

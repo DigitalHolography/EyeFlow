@@ -54,6 +54,44 @@ def test_gui_and_cli_import_the_same_settings_dataset():
     assert app.user_settings is user_settings
 
 
+@pytest.mark.parametrize("correction,pitch,mode", [
+    (False, "optic_disc", "default"),
+    (True, "hd", "experimental"),
+])
+def test_scientific_choices_survive_json_import_and_run_snapshot(tmp_path, correction, pitch, mode):
+    values = {
+        "bvr_vessel_size_correction": correction,
+        "pixel_pitch_source": pitch,
+        "velocity_conversion_mode": mode,
+    }
+    source = tmp_path / "import.json"
+    source.write_text(json.dumps(values), encoding="utf-8")
+    settings = UserSettings(path=tmp_path / "settings.json")
+    settings.import_file(source)
+    run = settings.for_run()
+    assert run.bvr_vessel_size_correction is correction
+    assert run.pixel_pitch_source == pitch
+    assert run.velocity_conversion_mode == mode
+
+
+@pytest.mark.parametrize("name,value", [
+    ("bvr_vessel_size_correction", "false"),
+    ("bvr_vessel_size_correction", 1),
+    ("pixel_pitch_source", "unknown"),
+    ("pixel_pitch_source", None),
+    ("velocity_conversion_mode", "unknown"),
+])
+def test_invalid_scientific_choices_rejected_before_import_or_run(tmp_path, name, value):
+    settings = UserSettings(path=tmp_path / "settings.json", values={name: value})
+    with pytest.raises(ValueError, match=name):
+        settings.for_run()
+    source = tmp_path / "invalid.json"
+    source.write_text(json.dumps({name: value}), encoding="utf-8")
+    with pytest.raises(ValueError, match=name):
+        settings.import_file(source)
+    assert not settings.path.exists()
+
+
 def test_user_settings_load_once_and_return_independent_snapshots(tmp_path):
     with patch("app_settings._load_settings_file", return_value={"ui_mode": "advanced"}) as read:
         settings = UserSettings(path=tmp_path / "settings.json")

@@ -22,8 +22,9 @@ declaration, then its runner and output module.
 
 Hidden `velocity`, `topology_core`, and `low_freq_spectra` publish shared work.
 Visible products declare their upstream requirements; never infer availability
-from UI selection alone. State keys need one owning producer and a declared DAG
-edge. Durable values go through `ctx.output.h5` with units, axes, and provenance.
+from UI selection alone. State keys need one owning producer and a declared
+DAG edge. For work shared by stages or variants, start with the
+[stage product guidance](../../docs/pipeline_stage_graphs.md#shared-products).
 
 Velocity moments and calibrated frequency bands produce separate physical
 `mm/s` workflows under `/ProcessingMoments` and `/ProcessingBandRatio`.

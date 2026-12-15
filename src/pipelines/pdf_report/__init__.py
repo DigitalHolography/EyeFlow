@@ -1,6 +1,6 @@
 """Moments PDF and HTML report generation pipeline."""
 
-from pipeline_engine import pipeline
+from pipeline_engine import PipelineContext, StageGraph, pipeline
 
 from .runner import run_pdf_report, pdf_report_graph
 
@@ -16,9 +16,8 @@ from .runner import run_pdf_report, pdf_report_graph
     ],
     graph_factory=pdf_report_graph,
     input_slot="both",
-    wait_for_artifacts=True,
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     """Entrypoint called by the pipeline runtime."""
     return run_pdf_report(ctx)
 

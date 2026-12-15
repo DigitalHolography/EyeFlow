@@ -17,6 +17,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from app_settings import UserSettings  # noqa: E402
 from input_output.writers.h5 import (  # noqa: E402
     h5_write_checkpoint,
     set_attr_safe,
@@ -31,9 +32,20 @@ from pipeline_engine.data.storage import ProductStorage  # noqa: E402
 
 class H5WriterTests(unittest.TestCase):
     def test_runtime_typed_sources_read_small_fields_once(self) -> None:
+        from input_output.readers.canonical import load_retinal_source_data
+        from input_output.schema.holodoppler import HD_BAND_HF_PATH, HD_BAND_LF_PATH
+
         with h5py.File("cached_inputs.h5", "w", driver="core", backing_store=False) as h5file:
-            h5file.create_dataset("HD_parameters", data=json.dumps({"sampling_freq": 1000}))
+            h5file.create_dataset("HD_parameters", data=json.dumps({
+                "sampling_freq": 1000, "batch_stride": 2, "pixel_pitch": [20e-6, 20e-6],
+            }))
             h5file.create_dataset("segmentation/Retina/artery_mask", data=np.ones((2, 3)))
+            h5file.create_dataset("segmentation/Retina/vein_mask", data=np.zeros((2, 3)))
+            h5file.create_dataset("segmentation/OpticDisc/center", data=[1.0, 0.5])
+            h5file.create_dataset("segmentation/OpticDisc/height", data=2.0)
+            h5file.create_dataset("segmentation/OpticDisc/width", data=3.0)
+            for name in ("moment0", "moment2", HD_BAND_LF_PATH, HD_BAND_HF_PATH):
+                h5file.create_dataset(name, data=np.ones((4, 2, 3)))
             reader = RawH5SourceReader(h5file=h5file, label="source")
             inputs = PipelineInputSource(reader, {})
             with patch.object(reader, "value", wraps=reader.value) as read_value:
@@ -49,6 +61,38 @@ class H5WriterTests(unittest.TestCase):
                 first[:] = 0
                 self.assertTrue(np.all(dv.retinal_artery_mask()))
                 self.assertEqual(1, read_array.call_count)
+
+            with (
+                UserSettings(values={}).activate(),
+                patch.object(dv, "optic_disc_measurements", wraps=dv.optic_disc_measurements) as resolve_disc,
+                patch.object(hd, "_resolve_frequency_bands", wraps=hd._resolve_frequency_bands) as resolve_bands,
+            ):
+                moments = load_retinal_source_data(hd, dv, include_spectrograms=False)
+                bands = load_retinal_source_data(
+                    hd, dv, velocity_estimation_method="frequency_bands", include_spectrograms=False,
+                )
+                self.assertIs(moments.pixel_pitch, bands.pixel_pitch)
+                self.assertIs(moments.segmentation, bands.segmentation)
+                self.assertAlmostEqual(moments.pixel_pitch.isotropic_m, 1.921e-3 / 2)
+                self.assertEqual(hd.pixel_pitch().xy_m, (20e-6, 20e-6))
+                self.assertFalse(bands.segmentation.vessels.artery.flags.writeable)
+                self.assertIs(bands.image_maps.band_lf, hd.frequency_bands()[0])
+                resolve_bands.assert_called_once()
+                resolve_disc.assert_called_once()
+
+                result = dv.calibrated_segmentation(hd, (3, 2))
+                transposed, metadata, pixel_pitch = result
+                self.assertEqual(transposed.vessels.artery.shape, (3, 2))
+                self.assertTrue(metadata.spatial_axes_swapped_to_match_hd)
+                self.assertAlmostEqual(pixel_pitch.isotropic_m, 1.921e-3 / 3)
+                self.assertIs(result, dv.calibrated_segmentation(hd, (3, 2)))
+                self.assertEqual(resolve_disc.call_count, 2)
+
+                with UserSettings(values={"pixel_pitch_source": "hd"}).activate():
+                    hd_calibrated = dv.calibrated_segmentation(hd, (2, 3))
+                    self.assertIs(hd_calibrated[2], hd.pixel_pitch())
+                    self.assertIs(hd_calibrated, dv.calibrated_segmentation(hd, (2, 3)))
+                self.assertIs(moments.pixel_pitch, dv.calibrated_segmentation(hd, (2, 3))[2])
 
     def test_default_compression_preserves_float32_bits(self) -> None:
         values = np.tile(
@@ -198,8 +242,9 @@ class H5WriterTests(unittest.TestCase):
                 self.assertEqual(version, h5file.attrs["eyeflow_version"])
                 self.assertEqual(
                     {"EF_version": version},
-                    json.loads(_read_scalar_string(h5file["app_versions"])),
+                    json.loads(_read_scalar_string(h5file["Meta/AppVersions"])),
                 )
+                self.assertNotIn("app_versions", h5file)
 
     def test_initialize_output_h5_places_registration_under_meta(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -220,7 +265,10 @@ class H5WriterTests(unittest.TestCase):
                     data=np.asarray([0.1, 0.2], dtype=np.float32),
                 )
 
-            with h5py.File(output_path, "w") as output_h5:
+            with (
+                UserSettings(values={"copy_hd_passthrough": True}).activate(),
+                h5py.File(output_path, "w") as output_h5,
+            ):
                 initialize_output_h5(
                     output_h5,
                     holodoppler_source_file=str(source_path),
@@ -257,9 +305,12 @@ class H5WriterTests(unittest.TestCase):
                 confidence.attrs["unit"] = "1"
             with h5py.File(hd_path, "r") as hd, h5py.File(dv_path, "r") as dv:
                 with h5py.File(output_path, "w") as output_h5:
-                    with patch(
-                        "input_output.writers.h5_initialization.open_h5",
-                        side_effect=AssertionError("input was reopened"),
+                    with (
+                        UserSettings(values={"copy_hd_passthrough": True}).activate(),
+                        patch(
+                            "input_output.writers.h5_initialization.open_h5",
+                            side_effect=AssertionError("input was reopened"),
+                        ),
                     ):
                         initialize_output_h5(
                             output_h5,
@@ -275,26 +326,26 @@ class H5WriterTests(unittest.TestCase):
                 self.assertEqual("pixel", registration.attrs["unit"])
                 np.testing.assert_array_equal(values, registration[()])
                 self.assertEqual(
-                    "test", json.loads(_read_scalar_string(output_h5["app_versions"]))["DV_version"],
+                    "test", json.loads(_read_scalar_string(output_h5["Meta/AppVersions"]))["DV_version"],
                 )
                 self.assertEqual(
                     "right",
                     _read_scalar_string(
-                        output_h5["Segmentation/Laterality/EyeLaterality"]
+                        output_h5["ImageFeatures/Laterality/EyeLaterality"]
                     ),
                 )
                 self.assertAlmostEqual(
                     0.875,
                     float(
                         output_h5[
-                            "Segmentation/Laterality/EyeLateralityConfidence"
+                            "ImageFeatures/Laterality/EyeLateralityConfidence"
                         ][()]
                     ),
                 )
                 self.assertEqual(
                     "1",
                     output_h5[
-                        "Segmentation/Laterality/EyeLateralityConfidence"
+                        "ImageFeatures/Laterality/EyeLateralityConfidence"
                     ].attrs["unit"],
                 )
 
@@ -324,14 +375,14 @@ class H5WriterTests(unittest.TestCase):
                 self.assertEqual(
                     "left",
                     _read_scalar_string(
-                        output_h5["Segmentation/Laterality/EyeLaterality"]
+                        output_h5["ImageFeatures/Laterality/EyeLaterality"]
                     ),
                 )
                 self.assertAlmostEqual(
                     0.75,
                     float(
                         output_h5[
-                            "Segmentation/Laterality/EyeLateralityConfidence"
+                            "ImageFeatures/Laterality/EyeLateralityConfidence"
                         ][()]
                     ),
                 )

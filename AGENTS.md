@@ -41,7 +41,8 @@ producers and consumers before changing a contract.
   `EyeFlowOutputPaths.active()` owns current EyeFlow paths.
 - Pipeline declarations own options and dependencies. `requires` names Python
   packages; `dag_requires` names produced data. A `ctx.state` consumer needs
-  a declared producer. Durable results go through `ctx.output.h5`.
+  a declared producer. Publish durable results through `ctx.dag.handoff()`
+  in managed stages and `ctx.output.h5` in direct runners.
 - `execute_run` replaces the EyeFlow-owned `<stem>_EF` directory for each
   attempt. Validate destinations before execution.
 - Selected velocity workflows produce physical `mm/s`. Band-ratio estimation
@@ -50,6 +51,13 @@ producers and consumers before changing a contract.
   provenance; reject dimensionless legacy velocity metadata.
 - Scientific changes must preserve defined NaN, boundary, axis, unit, and sign
   behavior unless the contract itself is intentionally changed.
+
+## Python code style
+
+Annotate function parameters, return values, and data structures wherever
+practical. Use `TYPE_CHECKING` and postponed annotations for type-only imports
+that would create a runtime cycle. Omit an annotation if it still requires a
+circular import.
 
 ## Documentation and instruction maintenance
 

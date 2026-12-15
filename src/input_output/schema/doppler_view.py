@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 from functools import partial
+from threading import Lock
+from typing import TYPE_CHECKING
 
 import numpy as np
 from input_output.readers.nodes import is_dataset
 
+from app_settings import UserSettings
+from calculations.topology import OpticDisc
 from .base import SourceFileLayout, TypedSource
-from retinal_source_data import OpticDiscMeasurements
+from retinal_source_data import (
+    CalibratedSegmentation, OpticDiscMeasurements, PixelPitch, RetinalSegmentation,
+)
+
+if TYPE_CHECKING:
+    from input_output.readers.h5 import RawH5SourceReader
+
+    from .holodoppler import HolodopplerSource
 
 DV_CONFIG_DIR_NAME = "json"
 DV_CONFIG_FILENAME = "DV_params.json"
@@ -21,6 +32,7 @@ DV_VESSEL_MASK_PATH = "segmentation/Retina/vessel_mask"
 DV_LABELED_VESSELS_PATH = "segmentation/Retina/labeled_vessels"
 DV_EYE_LATERALITY_PATH = "laterality/eye_laterality"
 DV_EYE_LATERALITY_CONFIDENCE_PATH = "laterality/eye_laterality_confidence"
+DV_APP_VERSIONS_PATH = "app_versions"
 
 DV_OPTIC_DISC_PATHS = {
     field: f"segmentation/OpticDisc/{field}"
@@ -45,9 +57,56 @@ DOPPLER_VIEW_LAYOUT = SourceFileLayout(
 class DopplerViewSource(TypedSource):
     """Typed access to the DopplerView HDF5 file and sidecar config."""
 
-    def __init__(self, reader, config=None, *, cache_small_arrays: bool = False) -> None:
+    def __init__(
+        self,
+        reader: RawH5SourceReader,
+        config: dict[str, object] | None = None,
+        *,
+        cache_small_arrays: bool = False,
+    ) -> None:
         super().__init__(reader, config)
         self.array = partial(reader.array, cache=cache_small_arrays)
+        self._calibrated: dict[
+            tuple[HolodopplerSource, tuple[int, int], str], CalibratedSegmentation
+        ] = {}
+        self._calibration_lock = Lock()
+
+    def calibrated_segmentation(
+        self,
+        hd: HolodopplerSource,
+        image_shape: tuple[int, int],
+    ) -> CalibratedSegmentation:
+        """Cache calibrated geometry per HD source, image shape and pitch preference."""
+        from input_output.readers.canonical import _read_aligned_measurements
+
+        preference = UserSettings.current().pixel_pitch_source
+        key = (hd, image_shape, preference)
+        with self._calibration_lock:
+            cached = self._calibrated.get(key)
+            if cached is not None:
+                return cached
+
+            vessels, optic_disc, metadata = _read_aligned_measurements(self, image_shape)
+            height_pixels = optic_disc.height if optic_disc is not None else None
+            if preference == "optic_disc":
+                pixel_pitch = PixelPitch.from_optic_disc_height(height_pixels) or hd.pixel_pitch()
+            else:
+                try:
+                    pixel_pitch = hd.pixel_pitch()
+                except KeyError:
+                    pixel_pitch = PixelPitch.from_optic_disc_height(height_pixels)
+                    if pixel_pitch is None:
+                        raise
+            if optic_disc is None:
+                optic_disc = OpticDisc.centered_fallback(
+                    image_shape, pixel_pitch_mm=pixel_pitch.isotropic_mm,
+                )
+            for mask in vars(vessels).values():
+                if mask is not None:
+                    mask.setflags(write=False)
+            result = RetinalSegmentation(vessels=vessels, optic_disc=optic_disc), metadata, pixel_pitch
+            self._calibrated[key] = result
+            return result
 
     def retinal_mask(self, path: str, *, required: bool = False) -> np.ndarray | None:
         """Read one native retinal mask without choosing pipeline mask policy."""

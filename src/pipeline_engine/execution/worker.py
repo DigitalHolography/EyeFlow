@@ -39,7 +39,9 @@ def run_worker(spec, events):
     from pipeline_engine.context import PipelineInputs
     from pipeline_engine.io.input.service import InputFile
     from pipeline_engine.output.output_model import OutputModel
-    from pipeline_engine.execution.invocation import _run_pipeline_descriptor
+    from pipeline_engine.execution.invocation import (
+        InvocationEnvironment, PipelineInvocation, _run_pipeline_descriptor,
+    )
     from pipeline_engine.data.scratch import RunArrayStorage
     from pipeline_engine.data.storage import ProductStorage
     from pipeline_engine.data.transfer import dump_result, load_result
@@ -166,28 +168,20 @@ def run_worker(spec, events):
                 for slot in ("hd", "dv")
             }
         )
+        invocation = PipelineInvocation(
+            environment=InvocationEnvironment(
+                inputs=inputs, settings=spec.settings, work_h5=output, scratch=scratch,
+            ),
+            output_manager=manager,
+            variables=variables,
+            product_inputs=spec.product_inputs or {},
+            product_owner_id=spec.owner_id,
+        )
         with (
             Logger.capture_messages(forward_log),
             artifact_transaction(ArtifactScope(ownership, manager.layout.ef_dir)),
         ):
-            outcome = _run_pipeline_descriptor(
-                descriptor,
-                work_h5=output,
-                output_h5_path=Path(output.filename),
-                output_manager=manager,
-                holodoppler_h5=files["hd"],
-                dopplerview_h5=files["dv"],
-                holodoppler_config=configs["hd"],
-                dopplerview_config=configs["dv"],
-                shared_inputs=inputs,
-                variables=variables,
-                scratch=scratch,
-                on_pipeline_success=None,
-                on_progress=None,
-                product_inputs=spec.product_inputs,
-                product_owner_id=spec.owner_id,
-                **spec.settings.context_arguments(),
-            )
+            outcome = _run_pipeline_descriptor(descriptor, invocation)
     except BaseException:  # noqa: BLE001 - report partial work at the process boundary
         error = traceback.format_exc()
     finally:

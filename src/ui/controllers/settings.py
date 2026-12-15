@@ -158,6 +158,7 @@ class SettingsController:
             return
 
         self.save_preferences()
+        self.app.input_controller.cancel_discovery()
         self.app.destroy()
 
     def _target_window_size(

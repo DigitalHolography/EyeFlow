@@ -4,13 +4,15 @@ import json
 import re
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
 from input_output.readers.nodes import is_group
 
-from app_settings import app_version
+from app_settings import UserSettings, app_version
 from ..schema.doppler_view import (
+    DV_APP_VERSIONS_PATH,
     DV_EYE_LATERALITY_CONFIDENCE_PATH,
     DV_EYE_LATERALITY_PATH,
 )
@@ -19,23 +21,37 @@ from ..schema.holodoppler import HD_OUTPUT_PASSTHROUGH_PATHS
 from .h5 import open_h5, resolve_dataset_target, set_attr_safe
 from .h5_storage import _DEFAULT_GZIP_LEVEL, _MIN_COMPRESSION_BYTES
 
+if TYPE_CHECKING:
+    from input_output.readers.h5 import PipelineInputSource
+    from pipeline_engine.output.output_model import OutputModel
 
-def initialize_acquisition_metadata(model, hd):
-    """One runtime producer for shared timing datasets across all workflows."""
+
+def initialize_acquisition_metadata(model: "OutputModel", hd: "PipelineInputSource") -> None:
+    """Write shared camera and timing metadata."""
     from .h5_output import PipelineH5Output
 
     if hd.h5.h5file is None:
         return
     schema = EyeFlowOutputPaths.active()
+    source = hd.as_holodoppler()
     values = {}
     try:
-        frequency = hd.as_holodoppler().sampling_frequency_hz()
+        pitch = source.pixel_pitch()
+    except (KeyError, TypeError, ValueError):
+        pass
+    else:
+        values[schema.pixel_pitch_camera_m] = (
+            np.asarray(pitch.xy_m),
+            {"unit": "m", "source": pitch.source, "axis_order": ["x", "y"]},
+        )
+    try:
+        frequency = source.sampling_frequency_hz()
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         pass
     else:
         values[schema.sampling_frequency_hz] = (frequency, {"unit": "Hz"})
     try:
-        timing = hd.as_holodoppler().timing()
+        timing = source.timing()
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         pass
     else:
@@ -52,14 +68,13 @@ def initialize_output_h5(
     dopplerview_source_file: str | None = None,
     holodoppler_source_h5: h5py.File | None = None,
     dopplerview_source_h5: h5py.File | None = None,
-    copy_hd_passthrough: bool = True,
 ) -> None:
     set_attr_safe(h5file, "eyeflow_version", _project_version())
     if holodoppler_source_file:
         h5file.attrs["holodoppler_source_file"] = holodoppler_source_file
 
         # Pass registration and zernike data through to their output schema paths.
-        if copy_hd_passthrough:
+        if UserSettings.current().copy_hd_passthrough:
             with _source_handle(holodoppler_source_h5, holodoppler_source_file) as source_h5:
                 for source_path, output_path in HD_OUTPUT_PASSTHROUGH_PATHS:
                     if source_h5.get(source_path) is None:
@@ -89,15 +104,16 @@ def _initialize_app_versions(
     versions: dict[str, object] = {}
     if dopplerview_source_file:
         with _source_handle(dopplerview_source_h5, dopplerview_source_file) as source_h5:
-            source_versions = source_h5.get("app_versions")
+            source_versions = source_h5.get(DV_APP_VERSIONS_PATH)
             versions = _read_app_versions(source_versions)
             _copy_dopplerview_laterality(h5file, source_h5)
 
     versions["EF_version"] = _project_version()
-    if "app_versions" in h5file:
-        del h5file["app_versions"]
-    h5file.create_dataset(
-        "app_versions",
+    group, name = resolve_dataset_target(h5file, EyeFlowOutputPaths.active().app_versions)
+    if name in group:
+        del group[name]
+    group.create_dataset(
+        name,
         data=json.dumps(versions),
         dtype=h5py.string_dtype(encoding="utf-8"),
     )

@@ -12,6 +12,7 @@ import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -30,13 +31,17 @@ from app_settings import (  # noqa: E402
 from input_output.archives import extracted_zip_tree  # noqa: E402
 from input_output.output_manager import OutputType  # noqa: E402
 from input_output.writers.h5 import open_h5 as real_open_h5  # noqa: E402
-from pipeline_engine import ExecutionVariant, PipelineDescriptor, PipelineOption, ProcessPipeline
+from pipeline_engine import (
+    ExecutionVariant, PipelineDescriptor, PipelineOption, ProcessPipeline, ProcessResult,
+)
 from pipeline_engine.execution.run_service import (  # noqa: E402
+    RunResult,
     execute_run,
     expand_run_inputs,
     resolve_run_spec,
 )
 from utils.logger import Logger  # noqa: E402
+from ui.controllers.progress import ProgressController  # noqa: E402
 from ui.controllers.run import RunController  # noqa: E402
 
 
@@ -85,14 +90,14 @@ class _VariantProducer(ProcessPipeline):
                     state={"variant_value": 1},
                     output_namespace="ProcessingMoments",
                     artifact_namespace="primary",
-                    provenance={"method": "primary"},
+                    provenance={"method": "primary", "velocity_estimation_method": "doppler_moments"},
                 ),
                 ExecutionVariant(
                     name="alternate",
                     state={"variant_value": 2},
                     output_namespace="ProcessingBandRatio",
                     artifact_namespace="alternate",
-                    provenance={"method": "alternate"},
+                    provenance={"method": "alternate", "velocity_estimation_method": "frequency_bands"},
                 ),
             ]
         )
@@ -126,6 +131,61 @@ def test_run_controls_enable_run_buttons() -> None:
 
     minimal_run.configure.assert_called_once_with(state="disabled")
     advanced_run.configure.assert_called_once_with(state="disabled")
+
+
+def test_gui_yields_during_a_log_backlog_and_saves_every_message(tmp_path, monkeypatch):
+    logger = Logger(settings_path=tmp_path / "settings.json")
+    monkeypatch.setattr(Logger, "_current", logger)
+    callbacks = Queue()
+    displayed = StringIO()
+    widget = Mock()
+    widget.insert.side_effect = lambda _index, text: displayed.write(text)
+    widget.get.side_effect = lambda *_indices: displayed.getvalue()
+    app = SimpleNamespace(
+        after=lambda _delay, callback: callbacks.put(callback),
+        run_log=widget,
+        run_progress_var=Mock(),
+        minimal_status_var=Mock(),
+        _progress_total_units=1.0,
+        _progress_completed_units=0.0,
+        _pipeline_run_active=True,
+        _pipeline_ui_events=Queue(),
+    )
+    app.progress_controller = ProgressController(app)
+    app.progress_controller.reset_run_log("Starting run\n")
+    widget.get.reset_mock()
+    controller = RunController.__new__(RunController)
+    controller.app = app
+
+    messages = [f"[PERF] input région {index}" for index in range(500)]
+    for message in messages[:200]:
+        controller._queue_log(message)
+    controller._queue_pipeline_ui_event("progress", None)
+    for message in messages[200:]:
+        controller._queue_log(message)
+    output = tmp_path / "output.h5"
+    controller._queue_pipeline_ui_event("success", RunResult((output,), ()))
+
+    controller.drain_pipeline_ui_events()
+
+    assert app._pipeline_run_active
+    assert not callbacks.empty()
+    assert messages[0] in logger.path.read_text(encoding="utf-8")
+    assert messages[-1] not in displayed.getvalue()
+
+    for _ in range(10):
+        if callbacks.empty():
+            break
+        callbacks.get_nowait()()
+
+    expected = "\n".join(("Starting run", *messages, f"Completed. Output file: {output}", ""))
+    assert logger.path.read_text(encoding="utf-8") == displayed.getvalue() == expected
+    assert widget.insert.call_count < len(messages)
+    widget.get.assert_not_called()
+    app.run_progress_var.set.assert_called_once_with(100.0)
+    app.minimal_status_var.set.assert_called_once_with("Process ended.")
+    assert not app._pipeline_run_active
+    assert app._pipeline_ui_events is None
 
 
 def _descriptor(*, visibility: str = "visible") -> PipelineDescriptor:
@@ -290,17 +350,43 @@ class RunServiceTests(unittest.TestCase):
                     name="variant_report", run=report, source_path=__file__,
                 ),
             )
+            legacy_result = ProcessResult({"Report/preferred_variant/value": 1})
+
+            def read_preferred_variant(ctx):
+                self.assertEqual("primary", ctx.execution_variant.name)
+                self.assertEqual("doppler_moments", ctx.velocity_estimation_method)
+                self.assertEqual(1, ctx.state["variant_value"])
+                self.assertIsNone(ctx.output.h5.processing_root)
+                self.assertIsNone(ctx.output.manager.artifact_folder)
+                return legacy_result
+
+            # This independent consumer runs after the numerical pipelines.
+            shared_pipeline = PipelineDescriptor(
+                name="shared_consumer", description="shared consumer", available=True,
+                wait_for_artifacts=True,
+                pipeline_factory=lambda: SimpleNamespace(
+                    name="shared_consumer", run=read_preferred_variant, source_path=__file__,
+                ),
+            )
             spec = resolve_run_spec(
                 input_paths=[holo],
-                target_names=["variant_consumer", "variant_report"],
-                pipelines=[producer, consumer, report_pipeline],
-             settings=UserSettings(values={}))
-
-            result = execute_run(spec)
+                target_names=["variant_consumer", "variant_report", "shared_consumer"],
+                pipelines=[producer, consumer, report_pipeline, shared_pipeline],
+                settings=UserSettings(values={}),
+            )
+            messages = []
+            with patch.object(Logger, "_current", Logger(on_log=messages.append)):
+                result = execute_run(spec)
 
             self.assertTrue(result.succeeded, result.failures)
+            self.assertEqual(str(result.outputs[0]), legacy_result.output_h5_path)
+            for stage in ("invocation", "output_serialization"):
+                for event in ("START", "END"):
+                    prefix = f"[PERF] {event} pipeline=shared_consumer variant=primary stage={stage} "
+                    self.assertTrue(any(message.startswith(prefix) for message in messages))
             with h5py.File(result.outputs[0], "r") as output:
                 self.assertEqual(1, output["Report/complete"][()])
+                self.assertEqual(1, output["Report/preferred_variant/value"][()])
                 self.assertEqual(1, output["ProcessingMoments/VariantValue/value"][()])
                 self.assertEqual(2, output["ProcessingBandRatio/VariantValue/value"][()])
                 self.assertEqual(
@@ -449,6 +535,8 @@ class RunServiceTests(unittest.TestCase):
                                  pipelines=[_descriptor()], settings=UserSettings(values={'band_ratio_frequency_scale_hz': 0.0}))
 
     def test_gui_reads_band_ratio_calibration(self) -> None:
+        from input_output.runs.layout import HoloRunLayout
+
         with tempfile.TemporaryDirectory() as temp_dir:
             holo = _write_input(Path(temp_dir))
             progress_controller = SimpleNamespace(reset_run_log=Mock())
@@ -464,7 +552,7 @@ class RunServiceTests(unittest.TestCase):
             })
             app = SimpleNamespace(
                 input_controller=SimpleNamespace(
-                    selected_holo_paths=Mock(return_value=[holo])
+                    run_snapshot=Mock(return_value=((HoloRunLayout.from_holo(holo).inspect_inputs(),), False, 0))
                 ),
                 pipeline_library_controller=SimpleNamespace(
                     selected_target_pipeline_names=Mock(return_value=["sample"]),
@@ -478,7 +566,9 @@ class RunServiceTests(unittest.TestCase):
             controller = RunController.__new__(RunController)
             controller.app = app
 
-            spec = controller._build_run_spec()
+            options = controller._collect_run_options()
+            assert options is not None
+            spec = resolve_run_spec(**options)
 
             self.assertIsNotNone(spec)
             assert spec is not None
@@ -607,6 +697,8 @@ class RunServiceTests(unittest.TestCase):
             result = execute_run(spec)
 
             self.assertTrue(result.succeeded)
+            output_dir = spec.requests[0].output_manager.layout.ef_dir
+            self.assertEqual([], list(output_dir.rglob("*version.txt")))
             with h5py.File(result.outputs[0], "r") as output_h5:
                 self.assertEqual(["sample"], list(output_h5.attrs["pipeline_targets"]))
                 self.assertEqual({}, json.loads(output_h5.attrs["pipeline_options"]))

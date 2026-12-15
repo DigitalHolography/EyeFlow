@@ -1,20 +1,27 @@
 """Track exactly which pipeline invocation owns each newly reserved artifact."""
 
+from __future__ import annotations
+
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from threading import RLock
 
-_CURRENT = ContextVar("eyeflow_artifact_owner", default=None)
+_CURRENT: ContextVar[ArtifactTransaction | ArtifactScope | None] = ContextVar(
+    "eyeflow_artifact_owner", default=None
+)
 
 
-def current_artifact_transaction():
+def current_artifact_transaction() -> ArtifactTransaction | None:
     transaction = _CURRENT.get()
     return getattr(transaction, "current", transaction)
 
 
 @contextmanager
-def artifact_transaction(transaction):
+def artifact_transaction(
+    transaction: ArtifactTransaction | ArtifactScope,
+) -> Iterator[ArtifactTransaction | ArtifactScope]:
     token = _CURRENT.set(transaction)
     try:
         yield transaction
@@ -22,7 +29,7 @@ def artifact_transaction(transaction):
         _CURRENT.reset(token)
 
 
-def register_artifact_path(path, *, writing=False):
+def register_artifact_path(path: Path | str, *, writing: bool = False) -> None:
     """Writers claim writes; OutputManager also records new path reservations."""
     transaction = _CURRENT.get()
     if transaction is not None:
@@ -32,26 +39,26 @@ def register_artifact_path(path, *, writing=False):
 class ArtifactOwnership:
     """Run-local ownership shared by computations and artifact publication."""
 
-    def __init__(self):
-        self._owners = {}
+    def __init__(self) -> None:
+        self._owners: dict[Path, ArtifactTransaction] = {}
         self._lock = RLock()
 
-    def transaction(self, root):
+    def transaction(self, root: Path | str) -> ArtifactTransaction:
         return ArtifactTransaction(self, Path(root).resolve())
 
     @property
-    def paths(self):
+    def paths(self) -> list[Path]:
         with self._lock:
             return [path for path in self._owners if path.is_file()]
 
 
 class ArtifactTransaction:
-    def __init__(self, registry, root):
+    def __init__(self, registry: ArtifactOwnership, root: Path) -> None:
         self._registry = registry
         self._root = root
-        self._created = set()
+        self._created: set[Path] = set()
 
-    def reserve(self, path, *, writing=False):
+    def reserve(self, path: Path | str, *, writing: bool = False) -> None:
         path = Path(path).resolve()
         if not path.is_relative_to(self._root):
             return
@@ -69,7 +76,7 @@ class ArtifactTransaction:
                 self._registry._owners[path] = self
                 self._created.add(path)
 
-    def rollback(self):
+    def rollback(self) -> None:
         """Remove only this invocation's files; never infer ownership from time."""
         with self._registry._lock:
             for path in self._created:
@@ -82,16 +89,16 @@ class ArtifactTransaction:
 class ArtifactScope:
     """Rotate owners at a handoff; committed exports retain their own owner."""
 
-    def __init__(self, registry, root):
+    def __init__(self, registry: ArtifactOwnership, root: Path | str) -> None:
         self.registry = registry
         self.root = root
         self.current = registry.transaction(root)
 
-    def reserve(self, path, *, writing=False):
+    def reserve(self, path: Path | str, *, writing: bool = False) -> None:
         self.current.reserve(path, writing=writing)
 
-    def commit(self):
+    def commit(self) -> None:
         self.current = self.registry.transaction(self.root)
 
-    def rollback(self):
+    def rollback(self) -> None:
         self.current.rollback()

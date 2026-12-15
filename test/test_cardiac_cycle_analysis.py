@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import sys
 import unittest
+import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from scipy.signal import butter, filtfilt
@@ -22,10 +24,32 @@ from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (  # 
 from calculations.blood_flow_velocity.signal_analysis.per_beat.signal import (  # noqa: E402
     per_beat_signal_analysis,
 )
+from calculations.blood_flow_velocity.signal_analysis.spectrum import (  # noqa: E402
+    correlation_data,
+    transfer_function,
+)
 from calculations.math import interpft_real  # noqa: E402
 
 
 class SpectralCardiacCycleTests(unittest.TestCase):
+    def test_paired_spectra_keep_undefined_bins_as_nan_without_warnings(self) -> None:
+        samples = np.sin(np.arange(32) / 4)
+        unavailable = np.full(samples.size, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            correlation = correlation_data(
+                unavailable, samples, 0.1, cardiac_cycle=SimpleNamespace(heart_rate_hz=1.0),
+            )
+            missing_transfer = transfer_function(unavailable, samples, 0.1)
+            zero_dc = transfer_function(np.array([1.0, -1.0]), np.array([3.0, -3.0]), 0.1)
+
+        self.assertTrue(np.isnan(correlation.coherence).all())
+        self.assertTrue(np.isnan(correlation.gamma_0))
+        self.assertTrue(np.isnan(missing_transfer.transfer).all())
+        dc = zero_dc.frequencies == 0
+        self.assertTrue(np.isnan(zero_dc.transfer[dc]).all())
+        np.testing.assert_allclose(zero_dc.transfer[~dc], 3.0, atol=1e-6)
+
     def test_edge_case_velocity_yields_four_complete_correctly_aligned_beats(self) -> None:
         with np.load(Path(__file__).parent / "fixtures" / "cardiac_velocity_edge_case.npz") as fixture:
             velocity = fixture["arterial_velocity_mm_s"]

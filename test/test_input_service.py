@@ -11,6 +11,7 @@ import h5py
 import numpy as np
 import pytest
 
+from app_settings import UserSettings
 from pipeline_engine.io.input.service import InputPolicy, InputService
 from pipeline_engine.io.input.state import ReplayRead
 from pipeline_engine.data.storage import ProductStorage
@@ -59,7 +60,8 @@ def _never_run(ctx):
 def test_manifest_methods_aliases_dynamic_sorting_and_no_bulk_reads(tmp_path, method, expected):
     from pipelines.velocity.runner import velocity_graph
     with inputs(tmp_path) as (service, client, values):
-        service.configure({"velocity": velocity_graph()}, {"velocity_workflow_selection": method})
+        with UserSettings(values={"velocity_estimation_method": method}).activate():
+            service.configure({"velocity": velocity_graph()})
         assert {key[1] for key in service.manifest if key[1] != "HD_parameters"} == expected
         assert service.source_reads == {}
         assert service._replays == {}
@@ -335,7 +337,8 @@ def test_paired_velocity_current_window_precedes_next_window(tmp_path):
     from pipelines.velocity.runner import velocity_graph
     finished = Event()
     with inputs(tmp_path, policy=InputPolicy(lookahead=True, input_backend="replay")) as (service, client, values):
-        service.configure({"velocity": velocity_graph()}, {"velocity_workflow_selection": "doppler_moments"})
+        with UserSettings(values={"velocity_estimation_method": "doppler_moments"}).activate():
+            service.configure({"velocity": velocity_graph()})
         order = []
         original = service._read_direct
         def measured(dataset, destination, selection):
@@ -567,8 +570,8 @@ def test_plan_ignores_optional_disabled_inputs_but_prefetches_forced_replay_stre
             InputUse("hd.moment0", InputAccess.SEQUENTIAL, optional=True),
             InputUse("hd.moment2", InputAccess.STREAM),
             InputUse("hd.band_low", InputAccess.SEQUENTIAL, when="frequency_bands"))
-        service.configure({"future": graph}, {"velocity_workflow_selection": "doppler_moments"},
-                          execution_order=("future",))
+        with UserSettings(values={"velocity_estimation_method": "doppler_moments"}).activate():
+            service.configure({"future": graph}, execution_order=("future",))
         client().client.rpc("dtype", "hd", "moment0")
         # Explicit replay now supports early streaming inputs too. Optional
         # moment0 and the disabled band must still generate no work.
@@ -970,7 +973,7 @@ def test_small_array_planning_uses_actual_replay_region_size_for_byte_bound(tmp_
 
 
 def test_real_spectral_graph_allows_future_buffers_but_skips_absent_video(tmp_path):
-    from pipelines.low_freq_spectra.runner import spectral_graph
+    from pipelines.low_freq_spectra.runner import spatial_spectra_graph
     for present in (False, True):
         ready = Event()
         with h5py.File(tmp_path / f"spectra-{present}.h5", "w") as source, ProductStorage(directory=tmp_path / f"scratch-{present}") as storage:
@@ -988,7 +991,7 @@ def test_real_spectral_graph_allows_future_buffers_but_skips_absent_video(tmp_pa
                 ready.set()
             service._read_stream = measured
             try:
-                service.configure({"low_freq_spectra": spectral_graph()}, execution_order=("low_freq_spectra",))
+                service.configure({"spatial_spectra": spatial_spectra_graph()}, execution_order=("spatial_spectra",))
                 client.rpc("dtype", "hd", "marker")
                 if present:
                     assert ready.wait(5)

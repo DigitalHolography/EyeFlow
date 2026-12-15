@@ -257,7 +257,7 @@ def test_segment_results_use_the_run_scratch_allocator(monkeypatch) -> None:
     assert not result.valid_segments.any()
 
 
-def test_displacement_timing_prefers_moments_then_falls_back_to_bands(
+def test_displacement_can_read_moments_timing_from_band_ratio(
     monkeypatch,
 ) -> None:
     moments = SimpleNamespace(
@@ -266,6 +266,7 @@ def test_displacement_timing_prefers_moments_then_falls_back_to_bands(
     )
     bands = SimpleNamespace(
         cardiac_cycle_source="artery",
+        provenance={"cardiac_cycle_detection_method": "doppler_moments"},
         cycle_boundary_indexes=np.asarray([0, 4], dtype=np.int32),
         cycle_durations_seconds=np.asarray([0.4], dtype=np.float32),
     )
@@ -280,6 +281,7 @@ def test_displacement_timing_prefers_moments_then_falls_back_to_bands(
     assert selected is not None
     assert selected.workflow == "frequency_bands"
     np.testing.assert_array_equal(selected.boundaries, [0, 4])
+    assert selected.attrs["cardiac_cycle_detection_method"] == "doppler_moments"
     assert selected.attrs["cycle_boundary_vessel_source"] == "artery"
 
 

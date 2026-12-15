@@ -1,4 +1,4 @@
-from pipeline_engine import pipeline
+from pipeline_engine import PipelineContext, pipeline
 
 
 @pipeline(
@@ -8,7 +8,7 @@ from pipeline_engine import pipeline
     input_slot="both",
     visibility="hidden",
 )
-def run(ctx) -> None:
+def run(ctx: PipelineContext) -> None:
     """
     This is the second half of the tiny DAG tutorial.
 

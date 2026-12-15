@@ -1,14 +1,31 @@
 """Choose dependency-ready work; process transport belongs to ProcessExecutor."""
 
+from collections.abc import Callable, Generator
+from concurrent.futures import FIRST_COMPLETED, wait
+from contextlib import ExitStack
+from contextvars import Context, copy_context
+from dataclasses import dataclass
+
+from pipeline_engine.execution.suspension import StageWait
+from pipeline_engine.planning.base import PipelineDescriptor
 from utils.logger import Logger
 from pipeline_engine.product_exchange import ProductStatus
 from pipeline_engine.execution.dependencies import DependencyAvailability, dependency_availability
+
+
+@dataclass
+class _CoordinatorJob:
+    pipeline: PipelineDescriptor
+    steps: Generator[StageWait, None, None]
+    context: Context
+    waiting: StageWait = StageWait()
 
 
 class CoordinatorScheduler:
     def __init__(
         self, *, pipelines, dag, options, executor, statuses, failures, skips,
         on_start=None, on_success=None, on_progress=None, registry=None, on_input_eligibility=None,
+        on_resume=None, variant_dependents=(),
     ):
         self.pending = list(pipelines)
         self.dag, self.options, self.executor = dag, options, executor
@@ -19,6 +36,9 @@ class CoordinatorScheduler:
         self.started = 0
         self.registry = registry
         self.on_input_eligibility = on_input_eligibility
+        self.on_resume = on_resume
+        self.variant_dependents = frozenset(variant_dependents)
+        self.variant_producers = {pipeline.name for pipeline in pipelines if pipeline.produces_execution_variants}
         self.pipelines = tuple(pipelines)
         self._last_input_eligibility = None
 
@@ -116,10 +136,10 @@ class CoordinatorScheduler:
                 self.statuses[pipeline.name] = "running"
                 self._notify_start(pipeline)
 
-    def _next_coordinator(self):
+    def _next_coordinator(self, has_parked_jobs: bool) -> PipelineDescriptor | None:
         if not self.executor.coordinator_ready:
             return None
-        numerical_pending = self.executor.running or any(
+        numerical_pending = has_parked_jobs or self.executor.running or any(
             not pipeline.wait_for_artifacts for pipeline in self.pending
         )
         for pipeline in self.pending:
@@ -127,35 +147,66 @@ class CoordinatorScheduler:
                 continue
             if pipeline.wait_for_artifacts and numerical_pending:
                 continue
-            if set(self._dependencies(pipeline)) <= self.completed and self._products_ready(pipeline):
+            if pipeline.name in self.variant_dependents and not self.variant_producers <= self.completed:
+                continue
+            if set(self._dependencies(pipeline)) <= self.completed and (
+                pipeline.graph_factory is not None or self._products_ready(pipeline)
+            ):
                 return pipeline
         return None
 
-    def coordinator_jobs(self):
-        """Yield coordinator descriptors; their caller records invocation outcomes."""
-        while self.pending or self.executor.running:
-            self._collect()
-            self._start_processes()
-            self._refresh_input_eligibility()
-            selected = self._next_coordinator()
-            if selected is not None:
-                self.pending.remove(selected)
-                # Coordinator callbacks remain with the invocation's caller.
-                self.started += 1
-                yield self.started, selected
-                self.completed.add(selected.name)
+    def run_coordinator(
+        self, invoke: Callable[[int, PipelineDescriptor], Generator[StageWait, None, None]],
+    ) -> None:
+        """Resume ready jobs and admit new ones while others wait at stage boundaries."""
+        parked: list[_CoordinatorJob] = []
+        try:
+            while self.pending or self.executor.running or parked:
+                self._collect()
+                self._start_processes()
                 self._refresh_input_eligibility()
-                self._finalize(selected, self.failures.get(selected.name) or self.skips.get(selected.name))
-            elif self.executor.running:
-                self._collect(wait=True)
-            elif self.pending:
-                if any(
-                    p.execution_mode == "process"
-                    and set(self._dependencies(p)) <= self.completed
-                    for p in self.pending
-                ):
-                    # Export/finalization reservations can temporarily fill the
-                    # budget even when no numerical worker is active.
-                    self._collect(wait=True)
-                else:
-                    raise RuntimeError("No schedulable pipeline; inspect active dependencies.")
+                ready = next((job for job in parked if job.waiting.ready()), None)
+                if ready is not None and self.executor.coordinator_ready:
+                    if self.on_resume is not None:
+                        self.on_resume(ready.pipeline.name)
+                    parked.remove(ready)
+                    self._advance(ready, parked)
+                    continue
+                pipeline = self._next_coordinator(bool(parked))
+                if pipeline is not None:
+                    self.pending.remove(pipeline)
+                    self.started += 1
+                    job = _CoordinatorJob(pipeline, invoke(self.started, pipeline), copy_context())
+                    self._advance(job, parked)
+                elif self.pending or self.executor.running or parked:
+                    self._wait_for_progress(parked)
+        finally:
+            with ExitStack() as cleanup:
+                for job in parked:
+                    cleanup.callback(job.context.run, job.steps.close)
+
+    def _advance(self, job: _CoordinatorJob, parked: list[_CoordinatorJob]) -> None:
+        try:
+            job.waiting = job.context.run(next, job.steps)
+        except StopIteration:
+            name = job.pipeline.name
+            self.completed.add(name)
+            self._finalize(job.pipeline, self.failures.get(name) or self.skips.get(name))
+        else:
+            parked.append(job)
+
+    def _wait_for_progress(self, parked: list[_CoordinatorJob]) -> None:
+        if self.executor.running:
+            self._collect(wait=True)
+            return
+        artifacts = {future for job in parked for future in job.waiting.artifacts}
+        # A renderer can temporarily hold the last slot needed by a worker.
+        admission_pending = any(p.execution_mode == "process"
+                                and set(self._dependencies(p)) <= self.completed
+                                and self._products_ready(p) for p in self.pending)
+        if artifacts:
+            wait(artifacts, return_when=FIRST_COMPLETED, timeout=0.1 if admission_pending else None)
+        elif admission_pending:
+            self._collect(wait=True)
+        else:
+            raise RuntimeError("No schedulable pipeline; inspect active dependencies.")

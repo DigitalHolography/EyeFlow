@@ -1,7 +1,8 @@
-"""Orchestrate dual velocity estimation and workflow-specific cardiac cycles."""
+"""Orchestrate velocity estimation and shared Doppler moments beat timing."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from copy import copy
 from dataclasses import replace
 
@@ -10,6 +11,8 @@ import numpy as np
 from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
     CardiacCycleAnalysis,
     cardiac_cycles_from_available_vessel,
+    missing_vessel_cardiac_cycles,
+    spectral_cardiac_cycle_analysis,
 )
 from data_manager import InvocationResource
 from input_output.schema.eyeflow_output import (
@@ -17,8 +20,9 @@ from input_output.schema.eyeflow_output import (
     VELOCITY_WORKFLOW_ROOTS,
     processing_path,
 )
+from input_output.schema.provenance import vessel_size_correction_label
 from input_output.writers.h5_output import PipelineH5Output
-from pipeline_engine import ExecutionVariant, ProductSpec, StageGraph, StageSpec
+from pipeline_engine import ExecutionVariant, PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.stage_graph import InputAccess, InputUse
 from pipeline_engine.context import require_managed_runtime
 from pipelines.vessel_inputs import load_vessel_topology_inputs
@@ -27,7 +31,7 @@ from velocity_calibration import physical_velocity_provenance
 
 from .estimation import estimate_retinal_velocity
 from .models import RetinalVelocity, RetinalVelocityData, VelocityWorkflows
-from .outputs import pack_velocity_outputs
+from .outputs import pack_velocity_outputs, pack_vessel_background_outputs
 from .signal_processing import build_velocity, DEFAULT_VELOCITY_SIGNAL_LOWPASS_HZ
 
 VELOCITY_STATE = "velocity"
@@ -38,58 +42,104 @@ def _inputs(ctx):
     Logger.log("Starting velocity core processing...")
     sources = {}
     failures = {}
-    for method in getattr(ctx, "velocity_workflows", VELOCITY_WORKFLOW_ROOTS):
+    methods = ctx.velocity_workflows
+    for method in dict.fromkeys((*methods, *VELOCITY_WORKFLOW_ROOTS)):
         method_ctx = copy(ctx)
         method_ctx.velocity_estimation_method = method
         try:
             sources[method] = load_vessel_topology_inputs(method_ctx)
         except Exception as exc:  # noqa: BLE001 - isolate a failed scientific workflow
             failures[method] = str(exc)
-            Logger.log_warning(f"Skipping {method}: {exc}")
+            if method in methods or method == "doppler_moments":
+                Logger.log_warning(f"Skipping {method}: {exc}")
+            else:
+                Logger.log_debug(f"Shared background for {method} unavailable: {exc}")
 
-    if not sources:
+    reference = next((sources[method] for method in methods if method in sources), None)
+    if reference is None:
         raise RuntimeError(f"No selected velocity workflow has usable inputs: {failures}")
-    reference_shape = _source_shape(next(iter(sources.values())))
+    vessels = reference.segmentation.vessels
+    native_vein = vessels.velocity_background_vein
+    if native_vein is None:
+        native_vein = vessels.vein
+    for name, mask in (("artery", vessels.artery), ("vein", native_vein)):
+        if not np.any(mask):
+            Logger.log_warning(
+                f"DopplerView {name} mask is empty. Velocity measurements for this vessel are unavailable."
+            )
     ctx.dag.handoff("inputs", (
         {method: InvocationResource(source) for method, source in sources.items()},
-        failures, reference_shape,
+        failures, _source_shape(reference),
     ))
 
 
 def _estimates(ctx):
     sources, initial_failures, reference_shape = ctx.dag.require("inputs")
     failures = dict(initial_failures)
-    estimates = {method: _estimate_available(ctx, source, reference_shape, failures)
-                 for method, source in sources.items()}
+    estimates = {}
+    for method, source in sources.items():
+        try:
+            if _source_shape(source) != reference_shape:
+                raise ValueError("Both workflows must share (frame, y, x) dimensions.")
+
+            segmentation = source.segmentation
+            vessels = segmentation.vessels
+            retain_video = (
+                method in ctx.velocity_workflows and ctx.pipeline_scheduled("velocity_analysis")
+            )
+            scratch = ctx.runtime.scratch
+            allocator = scratch.empty_float32 if retain_video and scratch is not None else None
+            estimates[method] = estimate_retinal_velocity(
+                image_maps=source.image_maps,
+                velocity_estimation_method=method,
+                artery_mask=vessels.artery,
+                vein_mask=vessels.vein,
+                background_mask=vessels.velocity_background,
+                optic_disc_center=segmentation.optic_disc.center,
+                retain_velocity_video=retain_video,
+                velocity_video_allocator=allocator,
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate a failed scientific workflow
+            failures[method] = str(exc)
+            Logger.log_warning(f"Skipping {method}: {exc}")
     ctx.dag.handoff("estimates", (estimates, failures))
 
 
-def _cycles(ctx):
+def _cardiac_timing(ctx):
+    sources, _, reference_shape = ctx.dag.require("inputs")
+    estimates, _ = ctx.dag.require("estimates")
+    dt_seconds = next(iter(sources.values())).timing.dt_seconds
+    moments = estimates.get("doppler_moments")
+    if moments is None:
+        analysis, vessel = missing_vessel_cardiac_cycles(reference_shape[0], dt_seconds), "none"
+    else:
+        analysis, vessel = detect_velocity_cardiac_cycles(moments, dt_seconds=dt_seconds)
+    _log_cardiac_cycle_warnings(analysis, vessel, dt_seconds=dt_seconds)
+    ctx.dag.handoff("cardiac_timing", (analysis, vessel, dt_seconds))
+
+
+def _cycles(ctx: PipelineContext) -> None:
     sources, _, _ = ctx.dag.require("inputs")
     estimates, initial_failures = ctx.dag.require("estimates")
-    failures = dict(initial_failures)
+    cycle_analysis, cycle_source, dt_seconds = ctx.dag.require("cardiac_timing")
+    failures = {
+        method: error for method, error in initial_failures.items()
+        if method in ctx.velocity_workflows
+    }
+    correction_label = vessel_size_correction_label(ctx.settings.bvr_vessel_size_correction)
     variants = []
-    for method, velocity_data in estimates.items():
+    for method in ctx.velocity_workflows:
+        velocity_data = estimates.get(method)
         if velocity_data is None:
             continue
         source = sources[method]
         try:
-            cycle_analysis, cycle_source = detect_velocity_cardiac_cycles(
-                velocity_data,
-                dt_seconds=float(source.holodoppler.timing.dt_seconds),
-            )
-            _log_cardiac_cycle_warnings(
-                cycle_analysis,
-                cycle_source,
-                dt_seconds=float(source.holodoppler.timing.dt_seconds),
-            )
             provenance = {
                 **physical_velocity_provenance(
                     velocity_estimation_method=method,
-                    band_ratio_frequency_scale_hz=source.band_ratio_frequency_scale_hz,
                 ),
                 **velocity_data.provenance,
-                "cardiac_cycle_detection_method": method,
+                "cardiac_cycle_detection_method": "doppler_moments",
                 "cardiac_cycle_detection_quantity": "physical_velocity",
                 "cardiac_cycle_detection_unit": "mm/s",
                 "cardiac_cycle_detection_source": cycle_source,
@@ -98,8 +148,25 @@ def _cycles(ctx):
                 replace(velocity_data, provenance=provenance),
                 cycle_analysis,
                 cycle_source,
-                dt_seconds=float(source.holodoppler.timing.dt_seconds),
+                dt_seconds=dt_seconds,
             )
+            if method == "frequency_bands" and cycle_source != "none":
+                # Use the shared systoles to guide the band's own velocity spectrum.
+                spectral = spectral_cardiac_cycle_analysis(
+                    result.continuous(cycle_source), dt_seconds, result.cycle_boundary_indexes.size,
+                )
+                result = replace(result, cardiac_cycle=replace(cycle_analysis, spectral=spectral))
+            workflow_attrs = {**provenance, "vessel_size_correction": correction_label}
+            try:
+                pixel_pitch_m = source.pixel_pitch.isotropic_m
+            except ValueError:
+                # Velocity can be estimated without a scalar retinal pixel pitch.
+                pass
+            else:
+                workflow_attrs.update(
+                    pixel_pitch_source=source.pixel_pitch.source,
+                    pixel_pitch_m=np.float32(pixel_pitch_m),
+                )
             root = VELOCITY_WORKFLOW_ROOTS[method]
             variants.append(
                 ExecutionVariant(
@@ -107,7 +174,8 @@ def _cycles(ctx):
                     state={VELOCITY_STATE: result, "velocity_source": InvocationResource(source)},
                     output_namespace=root,
                     artifact_namespace=VELOCITY_WORKFLOW_FOLDERS[method],
-                    provenance=provenance,
+                    provenance=workflow_attrs,
+                    artifact_suffix=VELOCITY_WORKFLOW_FOLDERS[method],
                 )
             )
         except Exception as exc:
@@ -135,6 +203,14 @@ def _publish(ctx):
             variants.append(variant)
     if not variants:
         raise RuntimeError(f"No selected velocity workflow completed: {failures}")
+    sources, _, _ = ctx.dag.require("inputs")
+    estimates, _ = ctx.dag.require("estimates")
+    background_outputs = {}
+    for method, estimate in estimates.items():
+        background_outputs.update(
+            pack_vessel_background_outputs(estimate, sources[method].segmentation.vessels)
+        )
+    ctx.dag.handoff("background_outputs", background_outputs)
     results = {variant.name: variant.state[VELOCITY_STATE] for variant in variants}
     ctx.state.set(VELOCITY_WORKFLOWS_STATE, VelocityWorkflows(
         moments=results.get("doppler_moments"),
@@ -146,7 +222,7 @@ def _publish(ctx):
         ctx.state.set(key, value)
 
 
-def velocity_graph(*, options=()):
+def velocity_graph(*, options: Iterable[str] = ()) -> StageGraph:
     return StageGraph((
         StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),), inputs=(
             InputUse("hd.metadata", InputAccess.SMALL),
@@ -156,18 +232,26 @@ def velocity_graph(*, options=()):
         StageSpec("estimates", _estimates, requires=("inputs",), products=(ProductSpec("estimates"),), inputs=(
             InputUse("hd.moment0", InputAccess.SEQUENTIAL, when="doppler_moments"),
             InputUse("hd.moment2", InputAccess.SEQUENTIAL, when="doppler_moments"),
+            InputUse("hd.moment0", InputAccess.SEQUENTIAL, optional=True, when="frequency_bands"),
+            InputUse("hd.moment2", InputAccess.SEQUENTIAL, optional=True, when="frequency_bands"),
             InputUse("hd.band_low", InputAccess.SEQUENTIAL, when="frequency_bands"),
             InputUse("hd.band_high", InputAccess.SEQUENTIAL, when="frequency_bands"),
+            InputUse("hd.band_low", InputAccess.SEQUENTIAL, optional=True, when="doppler_moments"),
+            InputUse("hd.band_high", InputAccess.SEQUENTIAL, optional=True, when="doppler_moments"),
         )),
-        StageSpec("cardiac_cycles", _cycles, requires=("inputs", "estimates"),
+        StageSpec("cardiac_timing", _cardiac_timing, requires=("inputs", "estimates"),
+                  products=(ProductSpec("cardiac_timing"),)),
+        StageSpec("cardiac_cycles", _cycles, requires=("inputs", "estimates", "cardiac_timing"),
                   products=(ProductSpec("workflows"),)),
-        StageSpec("publish", _publish, requires=("workflows",), products=tuple(
-            ProductSpec(method + "_outputs", pack=lambda value, ctx: value, optional=True)
-            for method in VELOCITY_WORKFLOW_ROOTS)),
+        StageSpec("publish", _publish, requires=("inputs", "estimates", "workflows"), products=(
+            ProductSpec("background_outputs", pack=lambda value, ctx: value),
+            *(ProductSpec(method + "_outputs", pack=lambda value, ctx: value, optional=True)
+              for method in VELOCITY_WORKFLOW_ROOTS),
+        )),
     ))
 
 
-def run_velocity(ctx):
+def run_velocity(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "velocity")
     return velocity_graph(options=ctx.options_for("velocity"))
 
@@ -178,40 +262,6 @@ def _source_shape(source):
         images.moment0 if source.velocity_estimation_method == "doppler_moments" else images.band_lf
     )
     return tuple(reference.shape)
-
-
-def _estimate_available(ctx, source, reference_shape, failures):
-    if source is None:
-        return None
-    try:
-        if _source_shape(source) != reference_shape:
-            raise ValueError("Both workflows must share (frame, y, x) dimensions.")
-        return _estimate(ctx, source)
-    except Exception as exc:  # noqa: BLE001 - isolate a failed scientific workflow
-        failures[source.velocity_estimation_method] = str(exc)
-        Logger.log_warning(f"Skipping {source.velocity_estimation_method}: {exc}")
-        return None
-
-
-def _estimate(ctx, source):
-    images = source.image_maps
-    segmentation = source.segmentation
-    retain_velocity_map = _pipeline_scheduled(ctx, "velocity_analysis")
-    scratch = getattr(getattr(ctx, "runtime", None), "scratch", None)
-    return estimate_retinal_velocity(
-        image_maps=images,
-        velocity_estimation_method=source.velocity_estimation_method,
-        band_ratio_frequency_scale_hz=source.band_ratio_frequency_scale_hz,
-        artery_mask=segmentation.vessels.artery,
-        vein_mask=segmentation.vessels.vein,
-        background_mask=segmentation.vessels.velocity_background,
-        optic_disc_center=segmentation.optic_disc.center,
-        local_background_dist=source.doppler_view.local_background_dist,
-        retain_velocity_video=retain_velocity_map,
-        velocity_video_allocator=(
-            scratch.empty_float32 if retain_velocity_map and scratch is not None else None
-        ),
-    )
 
 
 def velocity(ctx) -> RetinalVelocity:
@@ -239,11 +289,6 @@ def cardiac_cycle_indexes(ctx) -> np.ndarray:
     return velocity(ctx).cycle_boundary_indexes
 
 
-def _pipeline_scheduled(ctx, name: str) -> bool:
-    predicate = getattr(ctx, "pipeline_scheduled", None)
-    return bool(callable(predicate) and predicate(name))
-
-
 def _log_cardiac_cycle_warnings(
     analysis: CardiacCycleAnalysis,
     source: str,
@@ -254,14 +299,14 @@ def _log_cardiac_cycle_warnings(
 
     if source == "none":
         Logger.log_warning(
-            "No usable systole sequence was detected in the artery or vein; "
-            "the full recording is retained as one fallback cardiac cycle."
+            "Doppler moments did not provide a usable systole sequence in the artery or vein. "
+            "The full recording is retained as one fallback cardiac cycle."
         )
         return
 
     for gap in getattr(analysis.systole, "suspected_missed_beat_gaps", ()):
         Logger.log_warning(
-            "Possible missed systole in the "
+            "Possible missed systole in the Doppler moments "
             f"{source} signal: frames {gap.start_index} to {gap.stop_index} "
             f"span {gap.estimated_multiple}x the estimated cardiac period "
             f"({gap.interval_samples * dt_seconds:.3f}s versus "

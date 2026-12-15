@@ -1,10 +1,11 @@
 """Executable low-rank global and optional quadrant decomposition."""
 
+from collections.abc import Iterable
 from functools import partial
 from dataclasses import replace
 
 from data_manager import InvocationResource
-from pipeline_engine import ProductSpec, StageGraph, StageSpec
+from pipeline_engine import PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
 from pipelines.velocity_analysis import velocity_analysis
 
@@ -30,7 +31,7 @@ def _decompose(quadrants, ctx):
         {**ctx.state.get(LOWRANK_WAVEFORM_OUTPUTS_STATE, {}), **outputs})
 
 
-def lowrank_waveform_graph(*, options=()):
+def lowrank_waveform_graph(*, options: Iterable[str] = ()) -> StageGraph:
     packed = lambda value, ctx: value
     stages = [StageSpec("inputs", _inputs, products=(ProductSpec("inputs"),)),
               StageSpec("metrics", partial(_decompose, False), requires=("inputs",),
@@ -41,6 +42,6 @@ def lowrank_waveform_graph(*, options=()):
     return StageGraph(tuple(stages))
 
 
-def run_lowrank_waveform_decomposition(ctx):
+def run_lowrank_waveform_decomposition(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "lowrank_waveform_decomposition")
     return lowrank_waveform_graph(options=ctx.options_for("lowrank_waveform_decomposition"))

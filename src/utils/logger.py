@@ -112,7 +112,7 @@ def format_log_message(
 
 @dataclass
 class Logger:
-    """Process-wide logger and owner of the run-log snapshot file."""
+    """Process-wide logger and owner of the run-log file."""
 
     _current: ClassVar["Logger | None"] = None
 
@@ -263,6 +263,11 @@ class Logger:
 
     def write_snapshot(self, text: str) -> Path:
         log_path = write_text_file(self.path, text)
+        self.last_saved_path = log_path
+        return log_path
+
+    def append_to_run_log(self, text: str) -> Path:
+        log_path = write_text_file(self.path, text, append=True)
         self.last_saved_path = log_path
         return log_path
 

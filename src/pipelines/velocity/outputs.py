@@ -6,10 +6,15 @@ from collections.abc import Iterable
 
 import numpy as np
 
+from calculations.topology.morphology import dilate_background_mask, erode_background_mask
 from input_output.schema import EyeFlowOutputPaths
+from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_ROOTS
+from input_output.schema.output_payload import DatasetValue
+from input_output.schema.provenance import processing_summary_keys
 from input_output.schema.serialization import serialize_spatial_image
+from retinal_source_data import VesselMasks
 
-from .models import RetinalVelocity
+from .models import RetinalVelocity, RetinalVelocityData
 from .semantics import velocity_dataset_attrs
 
 
@@ -35,7 +40,11 @@ def pack_velocity_outputs(
         if key not in {"unit", "velocity_quantity"}
     }
     frequency_attrs.update({"unit": "Hz", "quantity": "rms_frequency"})
-    outputs = {
+    timing_attrs = {
+        key: value for key, value in velocity.provenance.items()
+        if key.startswith("cardiac_cycle_detection_")
+    }
+    return {
         analysis_paths.velocity_map_avg_masked: _spatial_map_value(
             velocity.maps.velocity_average_masked,
             attrs=velocity_attrs,
@@ -50,10 +59,12 @@ def pack_velocity_outputs(
         ),
         cycle_paths.systolic_peak_frame_indices: metric_value(
             velocity.cycle_boundary_indexes,
+            attrs=timing_attrs,
         ),
         cycle_paths.systolic_cycle_duration_seconds: metric_value(
             velocity.cycle_durations_seconds,
             unit="s",
+            attrs=timing_attrs,
         ),
         cycle_paths.spectral_fundamental_frequency_hz: metric_value(
             spectral.fundamental_hz,
@@ -72,6 +83,40 @@ def pack_velocity_outputs(
             unit="s",
         ),
     }
+
+
+def pack_vessel_background_outputs(
+    estimate: RetinalVelocityData, vessels: VesselMasks,
+) -> dict[str, DatasetValue]:
+    """Export each vessel's footprint of the actual reconstructed frequency map."""
+    segmentation = EyeFlowOutputPaths.active().segmentation
+    provenance = estimate.provenance
+    method = provenance["velocity_estimation_method"]
+    is_inner = method == "frequency_bands"
+    radius = int(provenance["velocity_background_mask_radius_px"])
+    apply_morphology = erode_background_mask if is_inner else dilate_background_mask
+    summary_keys = processing_summary_keys(VELOCITY_WORKFLOW_ROOTS[method])
+    attrs = velocity_dataset_attrs(estimate)
+    attrs.pop("velocity_quantity")
+    attrs.update({
+        key: provenance[key] for key in summary_keys - {"velocity_unit"} if key in provenance
+    })
+    attrs.update({"unit": "Hz", "quantity": "rms_frequency", "temporal_aggregation": "mean"})
+    vein = vessels.velocity_background_vein
+    if vein is None:
+        vein = vessels.vein
+
+    outputs = {}
+    for paths, vessel_mask in ((segmentation.artery, vessels.artery), (segmentation.vein, vein)):
+        footprint = apply_morphology(vessel_mask, radius)
+        footprint &= estimate.maps.background_reconstruction_mask
+        data, spatial_attrs = _spatial_map_value(
+            np.where(footprint, estimate.maps.frms_background_average, np.nan), attrs=attrs,
+        )
+        path = paths.inner_background if is_inner else paths.outer_background
+        outputs[path] = DatasetValue(
+            data, spatial_attrs, h5_options={"compression": "gzip", "sparse_nan_chunks": True},
+        )
     return outputs
 
 
@@ -157,5 +202,6 @@ def _resolve_output_paths(
 __all__ = [
     "metric_data",
     "metric_value",
+    "pack_vessel_background_outputs",
     "pack_velocity_outputs",
 ]

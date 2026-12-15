@@ -64,16 +64,6 @@ class InvocationSettings:
     pipeline_targets: tuple[str, ...]
     run_settings: UserSettings = field(default_factory=lambda: UserSettings(values={}))
 
-    def context_arguments(self):
-        return {
-            "pipeline_options": self.pipeline_options,
-            "pipeline_order": self.pipeline_order,
-            "pipeline_targets": self.pipeline_targets,
-            "settings": self.run_settings,
-            "velocity_estimation_method": None,
-            "execution_variant": None,
-        }
-
 
 @dataclass(frozen=True)
 class InvocationSpec:

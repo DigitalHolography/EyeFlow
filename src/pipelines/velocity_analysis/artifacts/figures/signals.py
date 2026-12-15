@@ -23,6 +23,8 @@ def _export_signal_plots(writer: FigureWriter, ctx: PulseFigureContext) -> list[
     f_vein = _display_frequency(_vector(velocity.vein.frms))
     f_vein_bkg = _display_frequency(_vector(velocity.vein.frms_background))
     f_vessel_bkg = _display_frequency(_vector(velocity.vessel_frms_background))
+    log_frequency = ctx.velocity_semantics.method == "frequency_bands"
+    frequency_label = "frequency (kHz, log scale)" if log_frequency else "frequency (kHz)"
     paths.append(
         _line_plot(
             writer,
@@ -33,7 +35,8 @@ def _export_signal_plots(writer: FigureWriter, ctx: PulseFigureContext) -> list[
                 (f_artery_bkg, "--", "k", "background"),
             ],
             xlabel="Time(s)",
-            ylabel="frequency (kHz)",
+            ylabel=frequency_label,
+            log_y=log_frequency,
         )
     )
     paths.append(
@@ -46,7 +49,8 @@ def _export_signal_plots(writer: FigureWriter, ctx: PulseFigureContext) -> list[
                 (f_vein_bkg, "--", "k", "background"),
             ],
             xlabel="Time(s)",
-            ylabel="frequency (kHz)",
+            ylabel=frequency_label,
+            log_y=log_frequency,
         )
     )
     paths.append(

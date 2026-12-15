@@ -72,7 +72,7 @@ class SegmentVelocityMapAviTests(unittest.TestCase):
                 metadata[0]["velocity_map_dataset"],
             )
             self.assertEqual(
-                "/Segmentation/Vein/Segments",
+                "/ImageFeatures/Vein/Segments",
                 metadata[1]["segment_dataset"],
             )
             self.assertTrue(

@@ -45,8 +45,10 @@ class SpatialGradientPipelineTests(unittest.TestCase):
         from input_output.runs.layout import HoloRunLayout
         from input_output.output_manager import OutputManager
 
-        inputs = SimpleNamespace(holodoppler=SimpleNamespace(
-            pixel_pitch=PixelPitch(20e-6, 20e-6), timing=SimpleNamespace(dt_seconds=0.1)))
+        inputs = SimpleNamespace(
+            pixel_pitch=PixelPitch(20e-6, 20e-6),
+            timing=SimpleNamespace(dt_seconds=0.1),
+        )
         for targeted in (True, False):
             with self.subTest(targeted=targeted), tempfile.TemporaryDirectory() as directory:
                 observed = []

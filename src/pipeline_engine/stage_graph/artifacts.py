@@ -1,6 +1,5 @@
 """Early artifact readiness, nonrecursive dispatch and completion barriers."""
 
-from pipeline_engine.resources import suspend_compute
 from time import perf_counter
 
 
@@ -31,23 +30,23 @@ class ArtifactDispatcher:
             for name in self.plan.order:
                 stage = self.plan.stage_by_id[name]
                 if stage.artifact and self.journal.statuses[name] == "pending" and self.ready(stage):
-                    if self._notified_at is not None:
-                        metrics = self.context.runtime.work_h5.storage.metrics
-                        metrics.add("artifact_dispatch_seconds", perf_counter() - self._notified_at)
-                        metrics.add("artifact_dispatches", 1)
                     run_stage(stage)
         finally:
             self._dispatching = False
 
-    def wait(self, stage):
-        if not stage.wait_for_artifacts:
-            return True
-        jobs = [job for parent in self.plan.ancestors(stage.id)
-                for job in self.jobs.get(parent, ()) if job.future is not None]
-        with suspend_compute():
-            try:
-                for job in jobs:
-                    job.future.result()
-            except Exception:
-                return False
-        return not any(job.status == "failed" for job in jobs)
+    def record_dispatch(self):
+        if self._notified_at is not None:
+            metrics = self.context.runtime.work_h5.storage.metrics
+            metrics.add("artifact_dispatch_seconds", perf_counter() - self._notified_at)
+            metrics.add("artifact_dispatches", 1)
+
+    def dependencies(self, stage):
+        jobs = []
+        if stage.wait_for_artifacts:
+            jobs.extend(job for parent in self.plan.ancestors(stage.id)
+                        for job in self.jobs.get(parent, ()) if job.future is not None)
+        background = self.context._background_artifacts
+        if background is not None and stage.artifact_stages:
+            variant = self.context.execution_variant
+            jobs.extend(background.jobs_for_stages(stage.artifact_stages, None if variant is None else variant.name))
+        return jobs

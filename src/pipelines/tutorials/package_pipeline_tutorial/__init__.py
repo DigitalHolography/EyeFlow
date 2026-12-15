@@ -4,7 +4,7 @@ Keeping the registration here makes the runnable entrypoint easy to find, while
 the actual implementation can be split across helper modules next to this file.
 """
 
-from pipeline_engine import pipeline
+from pipeline_engine import PipelineContext, pipeline
 
 from .runner import run_package_pipeline_tutorial
 
@@ -15,7 +15,7 @@ from .runner import run_package_pipeline_tutorial
     input_slot="both",
     visibility="hidden",
 )
-def run(ctx) -> None:
+def run(ctx: PipelineContext) -> None:
     """Entrypoint called by the pipeline runtime."""
 
     run_package_pipeline_tutorial(ctx)

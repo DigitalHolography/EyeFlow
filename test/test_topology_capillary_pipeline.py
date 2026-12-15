@@ -3,12 +3,14 @@
 from app_settings import UserSettings
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import h5py
 import numpy as np
 import pytest
+from PIL import Image
 
 from input_output.readers.h5 import PipelineInputSource, RawH5SourceReader
 from input_output.writers.h5_output import PipelineH5Output
@@ -23,6 +25,7 @@ from pipelines import load_pipeline_catalog
 from pipelines.topology_core.runner import capillary_zones
 from pipeline_engine import PipelineDescriptor, run_pipelines_to_output
 from pipeline_engine.execution.runtime import PipelineRunError
+from pipeline_engine.resources import ResourceBudget
 from input_output.runs.layout import HoloRunLayout
 from input_output.output_manager import OutputManager
 
@@ -72,7 +75,10 @@ def _run_topology(ctx):
     hd.flush()
     dv.flush()
     descriptors, _ = load_pipeline_catalog()
-    topology = next(item for item in descriptors if item.name == "topology_core")
+    topology = replace(
+        next(item for item in descriptors if item.name == "topology_core"),
+        execution_mode="coordinator",  # These formula tests hold writable fixtures open.
+    )
     def observe(managed):
         for key, value in managed.state.raw.items():
             ctx.state.set(key, value)
@@ -172,10 +178,10 @@ def test_publishes_cutoff_gaps_with_dilated_vessels_and_aligns_all_sources(sourc
     np.testing.assert_array_equal(capillary_zones(ctx), expected)
     assert not capillary_zones(ctx).flags.writeable
     path = EyeFlowOutputPaths.active().segmentation.gaps
-    assert path == "Segmentation/Gaps/Mask"
+    assert path == "ImageFeatures/Gaps/Mask"
     with h5py.File(tmp_path / "out.h5", "w") as output:
         PipelineH5Output(output).write_many(metrics)
-        assert "Segmentation/Capillary" not in output
+        assert "ImageFeatures/Capillary" not in output
         dataset = output[path]
         np.testing.assert_array_equal(dataset[:], np.flip(expected, axis=0).T)
         assert dataset.dtype == np.uint8
@@ -187,7 +193,7 @@ def test_publishes_cutoff_gaps_with_dilated_vessels_and_aligns_all_sources(sourc
         np.testing.assert_array_equal(
             dataset[:], output[EyeFlowOutputPaths.active().segmentation.gaps_legacy][:],
         )
-        assert "Segmentation/Gaps/value" not in output
+        assert "ImageFeatures/Gaps/value" not in output
         assert EyeFlowOutputPaths.active().segmentation.gaps_from_m0ff not in output
         dataset = output[EyeFlowOutputPaths.active().segmentation.gaps_legacy]
         assert dataset.attrs["retinal_vessel_binarization"] == "logits > 0.1"
@@ -202,29 +208,50 @@ def test_publishes_cutoff_gaps_with_dilated_vessels_and_aligns_all_sources(sourc
 
 
 @pytest.mark.parametrize("geometry_only", [False, True])
-def test_missing_disc_mask_excludes_centered_physical_circle(source_pair, geometry_only):
+def test_gap_and_segmentation_outputs_use_the_same_disc_without_a_dv_mask(
+    source_pair, geometry_only
+):
     hd, dv = source_pair
     shape = hd["moment0"].shape[-2:]
     dv.create_dataset(DV_RETINAL_VESSEL_LOGITS_PATH, data=np.zeros(shape))
     dv.create_dataset(DV_CHOROID_VESSEL_MASK_PATH, data=np.zeros(shape))
     if geometry_only:
-        dv.create_dataset("segmentation/OpticDisc/center", data=[1.0, 1.0])
+        dv.create_dataset("segmentation/OpticDisc/center", data=[16.0, 18.0])
         dv.create_dataset("segmentation/OpticDisc/width", data=2.0)
-        dv.create_dataset("segmentation/OpticDisc/height", data=2.0)
+        dv.create_dataset("segmentation/OpticDisc/height", data=4.0)
     y, x = np.ogrid[: shape[0], : shape[1]]
     distance_squared = (x - shape[1] / 2.0) ** 2 + (y - shape[0] / 2.0) ** 2
-    fallback_disc = distance_squared <= (1.91 / 0.2 / 2) ** 2
-    expected = (distance_squared <= (0.4 * shape[1]) ** 2) & ~fallback_disc
+    if geometry_only:
+        expected_disc = (x - 16.0) ** 2 + ((y - 18.0) / 2.0) ** 2 <= 1.0
+    else:
+        expected_disc = distance_squared <= (1.921 / 0.2 / 2) ** 2
+    expected_gaps = (distance_squared <= (0.4 * shape[1]) ** 2) & ~expected_disc
     ctx = _ctx(hd, dv)
 
     metrics = _run_topology(ctx)
 
-    np.testing.assert_array_equal(capillary_zones(ctx), expected)
-    path = EyeFlowOutputPaths.active().segmentation.gaps_legacy
-    assert metrics[path][1]["optic_disc_fallback_diameter_mm"] == 1.91
-    if not geometry_only:
-        disc_mask = metrics[EyeFlowOutputPaths.active().segmentation.optic_disc.mask][0]
-        np.testing.assert_array_equal(disc_mask, np.flip(fallback_disc, axis=0).T)
+    paths = EyeFlowOutputPaths.active().segmentation
+    np.testing.assert_array_equal(capillary_zones(ctx), expected_gaps)
+    disc_mask, disc_attrs = metrics[paths.optic_disc.mask]
+    np.testing.assert_array_equal(disc_mask, np.flip(expected_disc, axis=0).T)
+    for path in (paths.gaps_legacy, paths.gaps):
+        gap_mask, gap_attrs = metrics[path]
+        np.testing.assert_array_equal(gap_mask, np.flip(expected_gaps, axis=0).T)
+        assert gap_attrs["optic_disc_mask_source"] == disc_attrs["source"]
+        if geometry_only:
+            assert disc_attrs["source"] == "reconstructed_from_dopplerview_center_width_height"
+            assert "optic_disc_fallback_diameter_mm" not in gap_attrs
+        else:
+            assert gap_attrs["optic_disc_fallback_diameter_mm"] == 1.921
+    pitch_m, pitch_attrs = metrics[paths.pixel_pitch_m]
+    if geometry_only:
+        assert pitch_m == pytest.approx(1.921e-3 / 4.0)
+        assert pitch_attrs["source"] == "DopplerView optic-disc height"
+        assert pitch_attrs["optic_disc_reference_height_mm"] == 1.921
+        assert pitch_attrs["optic_disc_height_pixels"] == 4.0
+    else:
+        assert pitch_m == pytest.approx(0.0002)
+        assert pitch_attrs["source"] == "Holodoppler HD_parameters.pixel_pitch"
 
 
 @pytest.mark.parametrize("missing", ["retinal", "choroid", "both"])
@@ -272,6 +299,49 @@ def test_capillary_zones_are_owned_by_existing_hidden_topology_pipeline():
     assert "topology_core" in PipelineDAG(available).dependencies_of("velocity_analysis")
 
 
+def test_velocity_starts_with_topology_in_a_worker_and_analysis_waits_for_both(
+    source_pair: tuple[h5py.File, h5py.File],
+) -> None:
+    hd, dv = source_pair
+    hd_path, dv_path = Path(hd.filename), Path(dv.filename)
+    _write_capillary_sources(dv, hd["moment0"].shape[-2:])
+    dv["segmentation/Retina/artery_mask"][15:18, 8:26] = True
+    dv["segmentation/Retina/vein_mask"][24:27, 38:56] = True
+    hd.close()
+    dv.close()
+
+    available, _ = load_pipeline_catalog()
+    plan = PipelineDAG(available).resolve_targets(["velocity_analysis"])
+    manager = OutputManager(HoloRunLayout.from_holo(hd_path.with_suffix(".holo")))
+    events: list[tuple[str, str]] = []
+    settings = UserSettings(values={
+        "copy_hd_passthrough": False,
+        "velocity_estimation_method": "doppler_moments",
+    })
+    with ResourceBudget(cpu_threads=4, memory_bytes=1024 * 2**20).activate():
+        output = run_pipelines_to_output(
+            output_manager=manager,
+            pipelines=plan.descriptors,
+            holodoppler_h5=hd_path,
+            dopplerview_h5=dv_path,
+            settings=settings,
+            on_pipeline_start=lambda name, *_: events.append(("start", name)),
+            on_pipeline_success=lambda name: events.append(("success", name)),
+        )
+
+    velocity_start = events.index(("start", "velocity"))
+    analysis_start = events.index(("start", "velocity_analysis"))
+    assert events.index(("start", "topology_core")) < velocity_start
+    assert velocity_start < events.index(("success", "topology_core")) < analysis_start
+    assert events.index(("success", "velocity")) < analysis_start
+    with h5py.File(output) as file:
+        assert EyeFlowOutputPaths.active().segmentation.gaps in file
+        status = json.loads(file.attrs["pipeline_status"])
+        assert status["variants"]["doppler_moments"]["velocity_analysis"] == "succeeded"
+        timings = json.loads(file.attrs["stage_timings"])
+        assert timings["topology_core"]["inputs"]["process_id"] != timings["velocity"]["inputs"]["process_id"]
+
+
 @pytest.mark.parametrize("source_name", ["moment0ff", "M0FF"])
 @pytest.mark.parametrize("with_legacy", [False, True])
 def test_m0ff_vessel_union_gap_intersection_persistence_and_spectral_consumer(
@@ -297,7 +367,7 @@ def test_m0ff_vessel_union_gap_intersection_persistence_and_spectral_consumer(
         disc[12, 34] = True
         disc_y, disc_x = 12, 34
     else:
-        disc = ((x - shape[1] / 2) ** 2 + (y - shape[0] / 2) ** 2) <= (1.91 / 0.2 / 2) ** 2
+        disc = ((x - shape[1] / 2) ** 2 + (y - shape[0] / 2) ** 2) <= (1.921 / 0.2 / 2) ** 2
         disc_y, disc_x = shape[0] // 2, shape[1] // 2
     assert not combined[disc_y, disc_x]
     allowed = _reference_zones(np.zeros(shape, bool), np.zeros(shape, bool), disc)
@@ -323,7 +393,7 @@ def test_m0ff_vessel_union_gap_intersection_persistence_and_spectral_consumer(
             assert segmentation.gaps_legacy not in output
             np.testing.assert_array_equal(saved, new & saved_allowed)
         np.testing.assert_array_equal(saved, np.flip(combined, axis=0).T)
-        assert "Segmentation/Gaps/value" not in output
+        assert "ImageFeatures/Gaps/value" not in output
         attrs = output[segmentation.gaps_from_m0ff].attrs
         assert attrs["source_path"] == f"/{source_name}"
         assert attrs["image_origin"] == "lower_left"
@@ -339,7 +409,7 @@ def test_m0ff_vessel_union_gap_intersection_persistence_and_spectral_consumer(
     spectra = frame[None, None]
     power, attrs = preprocess_spectrograms(spectra, combined)[paths.spectrograms_masked]
     assert power[0, 0] == np.median(frame[combined])
-    assert attrs["mask_source_path"] == "/Segmentation/Gaps/Mask"
+    assert attrs["mask_source_path"] == "/ImageFeatures/Gaps/Mask"
 
 
 def test_m0ff_shape_must_match_native_hd_axes(source_pair):
@@ -348,6 +418,66 @@ def test_m0ff_shape_must_match_native_hd_axes(source_pair):
     hd.create_dataset("moment0ff", data=np.ones((2, *shape[::-1])))
     with pytest.raises(PipelineRunError, match="moment0ff spatial shape"):
         _run_topology(_ctx(hd, dv))
+
+
+def test_shared_topology_exports_vessel_neighborhoods_without_velocity(source_pair):
+    hd, dv = source_pair
+    artery = np.zeros(hd["moment0"].shape[-2:], dtype=bool)
+    artery[:6, 12:19] = True
+    dv["segmentation/Retina/artery_mask"][:] = artery
+    vein = np.zeros_like(artery)
+    vein[12:19, 40:48] = True
+    dv["segmentation/Retina/vein_mask"][:] = vein
+    disc = np.zeros_like(artery)
+    disc[19:24, 28:33] = True
+    dv.create_dataset("segmentation/OpticDisc/mask", data=disc)
+
+    # A two-pixel disk rounds the bottom corners and treats the top edge as background.
+    outer = np.zeros_like(artery)
+    outer[:8, 12:19] = True
+    outer[:7, 11:20] = True
+    outer[:6, 10:21] = True
+    outer ^= artery
+    inner = artery.copy()
+    inner[2:4, 14:17] = False
+    vein_outer = np.zeros_like(vein)
+    vein_outer[10:21, 40:48] = True
+    vein_outer[11:20, 39:49] = True
+    vein_outer[12:19, 38:50] = True
+    vein_outer ^= vein
+    vein_inner = vein.copy()
+    vein_inner[14:17, 42:46] = False
+
+    metrics = _run_topology(_ctx(hd, dv))
+    layout = HoloRunLayout.from_holo(Path(hd.filename).with_suffix(".holo"))
+    for dataset_name, expected in (
+        ("OuterNeighborhood", outer),
+        ("InnerNeighborhood", inner),
+    ):
+        pixels, attrs = metrics[f"ImageFeatures/Artery/Mask/{dataset_name}"]
+        np.testing.assert_array_equal(pixels, expected[::-1].T)
+        assert pixels.dtype == np.uint8
+        assert attrs["original_class"] == "bool"
+        assert list(attrs["dimDesc"]) == ["x", "y"]
+        assert attrs["image_origin"] == "lower_left"
+        assert attrs["radius_pixels"] == 2
+    pixels, attrs = metrics["ImageFeatures/Vein/Mask/InnerNeighborhood"]
+    np.testing.assert_array_equal(pixels, vein_inner[::-1].T)
+    assert pixels.dtype == np.uint8
+    assert list(attrs["dimDesc"]) == ["x", "y"]
+    assert attrs["source"] == "/ImageFeatures/Vein/Mask/value"
+
+    masks_dir = layout.ef_dir / "png" / "masks"
+    expected_pngs = {
+        f"{layout.stem}_outer_neighborhood_artery.png": outer,
+        f"{layout.stem}_inner_neighborhood_artery.png": inner,
+        f"{layout.stem}_outer_neighborhood_vein.png": vein_outer,
+        f"{layout.stem}_inner_neighborhood_vein.png": vein_inner,
+    }
+    assert {png.name for png in masks_dir.glob("*.png")} == expected_pngs.keys()
+    for filename, expected in expected_pngs.items():
+        with Image.open(masks_dir / filename) as image:
+            np.testing.assert_array_equal(np.asarray(image), expected.astype(np.uint8) * 255)
 
 
 @pytest.mark.parametrize("empty", [False, True])

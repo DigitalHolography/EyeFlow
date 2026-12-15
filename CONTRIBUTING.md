@@ -27,7 +27,7 @@ explains when broader coverage is useful.
    be one module; a larger one normally has a light `__init__.py` declaration,
    a runner, and output packers. Catalog discovery imports top-level packages,
    so there is no registry list to edit.
-2. Declare dependencies and options on `@pipeline` or `@registerPipeline`.
+2. Declare dependencies and options on `@pipeline`.
    `requires` names importable Python packages; `dag_requires` names produced
    data. `PipelineOption.requires` names options in the same pipeline;
    `PipelineOption.dag_requires` adds upstream data dependencies. A pipeline
@@ -39,8 +39,9 @@ explains when broader coverage is useful.
    See [data contracts](docs/data-contracts.md) for axes and units.
 4. Put reusable numerical work in `src/calculations/`. A pipeline owns its
    product-specific orchestration, state keys, HDF5 packing, and artifacts.
-   A `ctx.state` consumer needs a declared DAG producer; stable results belong
-   in `ctx.output.h5`, with `unit`, `dimDesc`, and provenance.
+   A `ctx.state` consumer needs a declared DAG producer. Publish managed
+   stage products through `ctx.dag.handoff()`. Include `unit`, `dimDesc`,
+   and provenance in published datasets.
 5. Use `EyeFlowOutputPaths.active()` for shared output families. Before adding
    or changing a path, search its producer and consumers. Use the shared
    artifact writers and output manager for sidecars.

@@ -5,7 +5,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
+from app_settings import UserSettings
 from calculations.blood_volume_rate import (
     circular_lumen_flow,
     mask_derived_lumen_geometry,
@@ -29,11 +31,10 @@ from pipelines.profile_outputs import profile_dataset
 def _expected_circular_lumen_flow(velocity, diameter_mm) -> np.ndarray:
     diameter = np.asarray(diameter_mm, dtype=np.float32)
     area = np.float32(np.pi / 4.0) * diameter**2
-    R_sigma = np.sqrt(diameter / np.float32(0.08))
-    return np.asarray(velocity, dtype=np.float32) / R_sigma * area
+    return np.asarray(velocity, dtype=np.float32) * area
 
 
-def test_mask_geometry_and_signed_flow_keep_established_model() -> None:
+def test_mask_geometry_and_signed_flow_without_size_correction() -> None:
     labels = np.asarray(
         [
             [0, 1, 1, 0],
@@ -64,6 +65,22 @@ def test_mask_geometry_and_signed_flow_keep_established_model() -> None:
     np.testing.assert_allclose(total_masked_edges_flow(rate), expected_rate)
 
 
+@pytest.mark.parametrize("correction", [False, True])
+def test_flow_scales_with_selected_vessel_size_correction(correction) -> None:
+    velocity = np.asarray([2.0, -2.0, np.nan], dtype=np.float32).reshape(3, 1, 1, 1)
+    diameters = np.asarray([[0.04, 0.08, 0.16]], dtype=np.float32)
+    rate = circular_lumen_flow(
+        np.broadcast_to(velocity, (3, 1, 1, 3)), diameters,
+        vessel_size_correction=correction,
+    )
+    expected = np.pi * np.array([0.0008, 0.0032, 0.0128])
+    if correction:
+        expected /= np.sqrt([0.5, 1.0, 2.0])
+    np.testing.assert_allclose(rate[0, 0, 0], expected)
+    np.testing.assert_allclose(rate[1], -rate[0])
+    assert np.isnan(rate[2]).all()
+
+
 def test_total_masked_edges_flow_uses_centered_periodic_nine_point_window() -> None:
     rate = np.zeros((10, 1, 1, 1), dtype=np.float32)
     rate[0] = 9.0
@@ -73,7 +90,8 @@ def test_total_masked_edges_flow_uses_centered_periodic_nine_point_window() -> N
     np.testing.assert_array_equal(total_masked_edges_flow(rate), expected)
 
 
-def test_output_packers_keep_paths_units_and_valid_provenance() -> None:
+@pytest.mark.parametrize("correction", [False, True])
+def test_output_packers_keep_paths_units_and_valid_provenance(correction) -> None:
     topology = SimpleNamespace(
         valid_segments=np.ones((5, 2), dtype=bool),
     )
@@ -110,30 +128,12 @@ def test_output_packers_keep_paths_units_and_valid_provenance() -> None:
             np.full(edge_shape, 0.5, dtype=np.float32)
         )
         edges[f"{root}/right_edge_index"] = DatasetValue(
-            np.full(edge_shape, 4.5, dtype=np.float32)
+            np.full(edge_shape, 3.5, dtype=np.float32)
         )
-    gradient_outputs = pack_gradient_edge_outputs(
-        velocity_segments,
-        velocity_segments,
-        SimpleNamespace(
-            artery_segments=gradient_segments,
-            vein_segments=gradient_segments,
-            outputs=edges,
-        ),
-        cycle_boundaries,
-        index_base=0,
-    )
-    transient_gradient_outputs = pack_gradient_edge_outputs(
-        velocity_segments,
-        velocity_segments,
-        SimpleNamespace(
-            artery_segments=gradient_segments,
-            vein_segments=gradient_segments,
-            outputs=edges,
-        ),
-        cycle_boundaries,
-        index_base=0,
-        gradient_sources_persisted=False,
+    gradient_products = SimpleNamespace(
+        artery_segments=gradient_segments,
+        vein_segments=gradient_segments,
+        outputs=edges,
     )
 
     topology = SimpleNamespace(
@@ -143,19 +143,29 @@ def test_output_packers_keep_paths_units_and_valid_provenance() -> None:
         ring_settings=AnnulusGeometry(0.0, 0.5, 0.5, 1, 0.5),
     )
     safe_velocity = np.full((8, 1, 1, 1), -2.0, dtype=np.float32)
-    mask_outputs = pack_mask_derived_outputs(
-        {"artery": topology, "vein": topology},
-        {
-            schema.artery_per_beat.segment_velocity_signal: safe_velocity,
-            schema.vein_per_beat.segment_velocity_signal: safe_velocity,
-        },
-        pixel_size_mm=0.1,
-    )
+    with UserSettings(values={"bvr_vessel_size_correction": correction}).activate():
+        gradient_outputs = pack_gradient_edge_outputs(
+            velocity_segments, velocity_segments, gradient_products, cycle_boundaries,
+            index_base=0,
+        )
+        transient_gradient_outputs = pack_gradient_edge_outputs(
+            velocity_segments, velocity_segments, gradient_products, cycle_boundaries,
+            index_base=0, gradient_sources_persisted=False,
+        )
+        mask_outputs = pack_mask_derived_outputs(
+            {"artery": topology, "vein": topology},
+            {
+                schema.artery_per_beat.segment_velocity_signal: safe_velocity,
+                schema.vein_per_beat.segment_velocity_signal: safe_velocity,
+            },
+            pixel_size_mm=0.1,
+        )
     outputs = {**gradient_outputs, **mask_outputs}
 
     expected_gradient_rate = circular_lumen_flow(
         nanmean_float32(profile_dataset_value.data, axis=0),
-        np.full(edge_shape, (4.5 - 0.5) * 0.02, dtype=np.float32),
+        np.full(edge_shape, (3.5 - 0.5) * 0.02, dtype=np.float32),
+        vessel_size_correction=correction,
     )
 
     for vessel_paths in (
@@ -170,6 +180,10 @@ def test_output_packers_keep_paths_units_and_valid_provenance() -> None:
         ):
             assert path in outputs
             assert outputs[path].attrs["unit"] == "mm^3/s"
+        for path in (vessel_paths.dynamic_edges, vessel_paths.static_edges, vessel_paths.masked_edges):
+            assert outputs[path].attrs["vessel_size_correction"] == (
+                "sqrt_diameter_over_0.08_mm" if correction else "disabled"
+            )
         assert not gradient_outputs[vessel_paths.dynamic_edges].attrs[
             "source_velocity"
         ].startswith("/")
@@ -188,6 +202,18 @@ def test_output_packers_keep_paths_units_and_valid_provenance() -> None:
         np.testing.assert_allclose(
             gradient_outputs[vessel_paths.dynamic_edges].data,
             expected_gradient_rate,
+        )
+        np.testing.assert_allclose(
+            gradient_outputs[vessel_paths.static_edges].data, expected_gradient_rate,
+        )
+        diameters, _, _ = mask_derived_lumen_geometry((topology,), pixel_size_mm=0.1)
+        expected_masked_rate = circular_lumen_flow(
+            safe_velocity, diameters[0], vessel_size_correction=correction,
+        )
+        np.testing.assert_allclose(mask_outputs[vessel_paths.masked_edges].data, expected_masked_rate)
+        np.testing.assert_allclose(
+            mask_outputs[vessel_paths.total_masked_edges].data,
+            total_masked_edges_flow(expected_masked_rate),
         )
         assert (
             gradient_outputs[vessel_paths.dynamic_edges].attrs[

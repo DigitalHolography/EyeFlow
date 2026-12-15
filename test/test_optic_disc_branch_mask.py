@@ -196,7 +196,7 @@ class OpticDiscBranchMaskTests(unittest.TestCase):
             source.segmentation.vessels.vein,
             source.segmentation.optic_disc,
             {"artery": artery_segments, "vein": vein_segments},
-            source.holodoppler.pixel_pitch,
+            source.pixel_pitch,
         )
 
     @staticmethod
@@ -216,9 +216,7 @@ class OpticDiscBranchMaskTests(unittest.TestCase):
                     ),
                     optic_disc=OpticDisc(disc, (60.0, 45.0), 20.0, 50.0),
                 ),
-                holodoppler=SimpleNamespace(
-                    pixel_pitch=PixelPitch(20e-6, 20e-6),
-                ),
+                pixel_pitch=PixelPitch(20e-6, 20e-6),
             ),
             profile_settings="settings",
             provenance={"beat_index_base": 0},

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 EYEFLOW_V2_OUTPUT_SCHEMA = "eyeflow_v2"
+_IMAGE_FEATURES_ROOT = "ImageFeatures"
 
 VELOCITY_WORKFLOW_ROOTS = {
     "doppler_moments": "ProcessingMoments",
@@ -71,11 +72,19 @@ class OpticDiscSegmentationOutputPaths:
 @dataclass(frozen=True)
 class VesselSegmentationOutputPaths:
     mask: str
+    inner_neighborhood: str
     branch_label_map: str
     segment_map: str
     segment_mask_area: str
     lumen_diameter: str
     delta_radius: str
+    inner_background: str
+    outer_background: str
+
+
+@dataclass(frozen=True)
+class ArterySegmentationOutputPaths(VesselSegmentationOutputPaths):
+    outer_neighborhood: str
 
 
 @dataclass(frozen=True)
@@ -87,7 +96,7 @@ class LateralitySegmentationOutputPaths:
 @dataclass(frozen=True)
 class SegmentationOutputPaths:
     optic_disc: OpticDiscSegmentationOutputPaths
-    artery: VesselSegmentationOutputPaths
+    artery: ArterySegmentationOutputPaths
     vein: VesselSegmentationOutputPaths
     laterality: LateralitySegmentationOutputPaths
     pixel_pitch_m: str
@@ -167,6 +176,8 @@ class EyeFlowOutputPaths:
     absolute_waveform_metrics_root: str
     lowrank_waveform_decomposition_root: str
     meta_root: str
+    pixel_pitch_camera_m: str
+    app_versions: str
     sampling_frequency_hz: str
     blood_volume_rate: BloodVolumeRateOutputPaths
     spectrograms_frequency_bin_table: str
@@ -206,21 +217,28 @@ def _segmentation_paths(root: str) -> SegmentationOutputPaths:
             width=f"{root}/OpticDisc/Width/value",
             center=f"{root}/OpticDisc/Center/value",
         ),
-        artery=VesselSegmentationOutputPaths(
+        artery=ArterySegmentationOutputPaths(
             mask=f"{root}/Artery/Mask/value",
+            outer_neighborhood=f"{root}/Artery/Mask/OuterNeighborhood",
+            inner_neighborhood=f"{root}/Artery/Mask/InnerNeighborhood",
             branch_label_map=f"{root}/Artery/BranchLabelMap/value",
             segment_map=f"{root}/Artery/SegmentMap/value",
             segment_mask_area=f"{root}/Artery/SegmentMaskArea/value",
             lumen_diameter=f"{root}/Artery/LumenDiameter/value",
             delta_radius=f"{root}/Artery/DeltaRadius/value",
+            inner_background=f"{root}/Artery/Inner_bkg",
+            outer_background=f"{root}/Artery/Outer_bkg",
         ),
         vein=VesselSegmentationOutputPaths(
             mask=f"{root}/Vein/Mask/value",
+            inner_neighborhood=f"{root}/Vein/Mask/InnerNeighborhood",
             branch_label_map=f"{root}/Vein/BranchLabelMap/value",
             segment_map=f"{root}/Vein/SegmentMap/value",
             segment_mask_area=f"{root}/Vein/SegmentMaskArea/value",
             lumen_diameter=f"{root}/Vein/LumenDiameter/value",
             delta_radius=f"{root}/Vein/DeltaRadius/value",
+            inner_background=f"{root}/Vein/Inner_bkg",
+            outer_background=f"{root}/Vein/Outer_bkg",
         ),
         laterality=LateralitySegmentationOutputPaths(
             eye_laterality=f"{root}/Laterality/EyeLaterality",
@@ -228,7 +246,7 @@ def _segmentation_paths(root: str) -> SegmentationOutputPaths:
                 f"{root}/Laterality/EyeLateralityConfidence"
             ),
         ),
-        pixel_pitch_m="Meta/PixelPitch_m",
+        pixel_pitch_m=f"{root}/PixelPitchImage_m",
         gaps=f"{root}/Gaps/Mask",
         gaps_legacy=f"{root}/Gaps/Legacy",
         gaps_from_m0ff=f"{root}/Gaps/GapsFromM0ff",
@@ -329,7 +347,7 @@ EYEFLOW_V2_OUTPUT = EyeFlowOutputPaths(
             "ProcessingMoments/Velocity/Continuous/Segments/Filtered/ArterySignal"
         ),
         velocity_map_per_segment="ProcessingMoments/VelocityMapPerSegment/Artery",
-        segments="Segmentation/Artery/Segments",
+        segments=f"{_IMAGE_FEATURES_ROOT}/Artery/Segments",
     ),
     vein_segments=SegmentVelocityOutputPaths(
         velocity_signal="ProcessingMoments/Velocity/Continuous/Segments/Raw/VeinSignal",
@@ -337,7 +355,7 @@ EYEFLOW_V2_OUTPUT = EyeFlowOutputPaths(
             "ProcessingMoments/Velocity/Continuous/Segments/Filtered/VeinSignal"
         ),
         velocity_map_per_segment="ProcessingMoments/VelocityMapPerSegment/Vein",
-        segments="Segmentation/Vein/Segments",
+        segments=f"{_IMAGE_FEATURES_ROOT}/Vein/Segments",
     ),
     artery_per_beat=VelocityPerBeatOutputPaths(
         velocity_signal="ProcessingMoments/Velocity/PerBeat/Global/Raw/ArterySignal",
@@ -371,7 +389,7 @@ EYEFLOW_V2_OUTPUT = EyeFlowOutputPaths(
         segment_velocity_signal="ProcessingMoments/Velocity/PerBeat/Segments/Filtered/VeinSignal",
         segment_velocity_signal_band_limited="ProcessingMoments/Velocity/PerBeat/Segments/Filtered/BandLimited/VeinSignal",
     ),
-    segmentation=_segmentation_paths("Segmentation"),
+    segmentation=_segmentation_paths(_IMAGE_FEATURES_ROOT),
     artery_velocity_profiles=_velocity_profile_paths(
         "ProcessingMoments/VelocityProfiles/Artery",
         fft_root="ProcessingMoments/VelocityProfilesFFT/Artery",
@@ -393,6 +411,8 @@ EYEFLOW_V2_OUTPUT = EyeFlowOutputPaths(
         "ProcessingMoments/Metrics/lowrank_waveform_decomposition"
     ),
     meta_root="Meta",
+    pixel_pitch_camera_m="Meta/PixelPitchCamera_m",
+    app_versions="Meta/AppVersions",
     sampling_frequency_hz="Meta/SamplingFrequencyHz/value",
     blood_volume_rate=_blood_volume_rate_paths("ProcessingMoments/BloodVolumeRate"),
     spectrograms_frequency_bin_table="ProcessingSpectrograms/FrequencyBinTable",

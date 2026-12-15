@@ -7,6 +7,8 @@ import os
 import re
 import sys
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from importlib import metadata as importlib_metadata
 from numbers import Integral
@@ -18,7 +20,10 @@ if TYPE_CHECKING:
 
 from velocity_calibration import (
     DEFAULT_BAND_RATIO_FREQUENCY_SCALE_HZ,
+    DEFAULT_VELOCITY_CONVERSION_MODE,
+    VelocityConversionMode,
     validate_band_ratio_frequency_scale_hz,
+    validate_velocity_conversion_mode,
 )
 
 APP_NAME = "EyeFlow"
@@ -27,6 +32,7 @@ DEFAULT_SETTINGS_FILENAME = "default_settings.json"
 # Application fallback; calculations own their independent API default.
 DEFAULT_BAND_LIMITED_HARMONICS_SETTING = 12
 DEFAULT_COPY_HD_PASSTHROUGH = False
+DEFAULT_PIXEL_PITCH_SOURCE = "optic_disc"
 DEFAULT_NUMBER_OF_RADII_IN_HALF_DIAGONAL = 42
 LAST_RUN_LOG_FILENAME = "last_EF_log.txt"
 PIPELINES_DIR_ENV = "EYEFLOW_PIPELINES_DIR"
@@ -95,6 +101,18 @@ def validate_input_unknown_transport(value: object) -> str:
 def validate_copy_hd_passthrough(value: object) -> bool:
     if not isinstance(value, bool):
         raise ValueError("copy_hd_passthrough must be true or false.")
+    return value
+
+
+def validate_bvr_vessel_size_correction(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("bvr_vessel_size_correction must be true or false.")
+    return value
+
+
+def validate_pixel_pitch_source(value: object) -> str:
+    if not isinstance(value, str) or value not in ("hd", "optic_disc"):
+        raise ValueError("pixel_pitch_source must be 'hd' or 'optic_disc'.")
     return value
 
 
@@ -386,6 +404,11 @@ class AppSettingsStore:
         validate_copy_hd_passthrough(
             settings.get("copy_hd_passthrough", DEFAULT_COPY_HD_PASSTHROUGH)
         )
+        validate_bvr_vessel_size_correction(settings.get("bvr_vessel_size_correction", False))
+        validate_pixel_pitch_source(settings.get("pixel_pitch_source", DEFAULT_PIXEL_PITCH_SOURCE))
+        validate_velocity_conversion_mode(
+            settings.get("velocity_conversion_mode", DEFAULT_VELOCITY_CONVERSION_MODE)
+        )
         validate_velocity_workflow_selection(
             settings.get("velocity_estimation_method", DEFAULT_VELOCITY_WORKFLOW_SELECTION)
         )
@@ -583,6 +606,21 @@ class UserSettings(AppSettingsStore, MutableMapping[str, Any]):
     def reload(self) -> None:
         self._replace_values(super().load())
 
+    @staticmethod
+    def current() -> UserSettings:
+        """Return the active run's settings or the process-wide user settings."""
+        active = _ACTIVE_RUN_SETTINGS.get()
+        return user_settings if active is None else active
+
+    @contextmanager
+    def activate(self) -> Iterator[None]:
+        """Make these settings available for the current execution context."""
+        token = _ACTIVE_RUN_SETTINGS.set(self)
+        try:
+            yield
+        finally:
+            _ACTIVE_RUN_SETTINGS.reset(token)
+
     def for_run(self) -> UserSettings:
         """Return a validated in-memory copy for one run and its worker processes."""
         settings = UserSettings(path=self.path, values=self.load())
@@ -590,6 +628,7 @@ class UserSettings(AppSettingsStore, MutableMapping[str, Any]):
             "band_ratio_frequency_scale_hz", "band_limited_harmonics", "copy_hd_passthrough",
             "velocity_estimation_method", "input_backend", "input_unknown_transport",
             "number_of_radii_in_half_diagonal",
+            "bvr_vessel_size_correction", "pixel_pitch_source", "velocity_conversion_mode",
         ):
             settings[name] = getattr(settings, name)
         return settings
@@ -697,6 +736,36 @@ class UserSettings(AppSettingsStore, MutableMapping[str, Any]):
         self._data()["copy_hd_passthrough"] = validate_copy_hd_passthrough(value)
 
     @property
+    def bvr_vessel_size_correction(self) -> bool:
+        return validate_bvr_vessel_size_correction(
+            self._data().get("bvr_vessel_size_correction", False)
+        )
+
+    @bvr_vessel_size_correction.setter
+    def bvr_vessel_size_correction(self, value: bool) -> None:
+        self._data()["bvr_vessel_size_correction"] = validate_bvr_vessel_size_correction(value)
+
+    @property
+    def pixel_pitch_source(self) -> str:
+        return validate_pixel_pitch_source(
+            self._data().get("pixel_pitch_source", DEFAULT_PIXEL_PITCH_SOURCE)
+        )
+
+    @pixel_pitch_source.setter
+    def pixel_pitch_source(self, value: str) -> None:
+        self._data()["pixel_pitch_source"] = validate_pixel_pitch_source(value)
+
+    @property
+    def velocity_conversion_mode(self) -> VelocityConversionMode:
+        return validate_velocity_conversion_mode(
+            self._data().get("velocity_conversion_mode", DEFAULT_VELOCITY_CONVERSION_MODE)
+        )
+
+    @velocity_conversion_mode.setter
+    def velocity_conversion_mode(self, value: str) -> None:
+        self._data()["velocity_conversion_mode"] = validate_velocity_conversion_mode(value)
+
+    @property
     def last_input_directory(self) -> Path | None:
         value = self._data().get("last_input_directory")
         if not isinstance(value, str) or not value.strip():
@@ -724,6 +793,10 @@ class UserSettings(AppSettingsStore, MutableMapping[str, Any]):
     def number_of_radii_in_half_diagonal(self, value: int) -> None:
         self._data()["number_of_radii_in_half_diagonal"] = value
 
+
+_ACTIVE_RUN_SETTINGS: ContextVar[UserSettings | None] = ContextVar(
+    "eyeflow_run_settings", default=None,
+)
 
 # One process-wide dataset, shared by GUI, CLI, and any other consumer.
 user_settings = UserSettings()

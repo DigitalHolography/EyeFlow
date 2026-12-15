@@ -6,6 +6,7 @@ from time import monotonic, sleep
 
 import numpy as np
 
+from app_settings import UserSettings
 from input_output.output_manager import OutputType
 from pipeline_engine.planning.base import PIPELINE_REGISTRY, pipeline
 from pipeline_engine.stage_graph import StageGraph, StageSpec, ProductSpec
@@ -14,6 +15,7 @@ from pipeline_engine.stage_graph import StageGraph, StageSpec, ProductSpec
 @pipeline("process_fixture", execution_mode="process", run_once=True)
 def process_fixture(ctx):
     def source(ctx):
+        assert UserSettings.current() is ctx.settings
         values = ctx.inputs.hd.dataset("moment0")[:]
         assert not values.flags.writeable
         ctx.log("Process fixture source is ready.")

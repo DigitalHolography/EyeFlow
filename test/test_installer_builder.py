@@ -48,16 +48,19 @@ def test_clean_removes_generated_output_but_preserves_build_environment(tmp_path
     assert environment.is_dir()
 
 
-def test_inno_configuration_preserves_install_location_and_artifact_name(tmp_path):
+def test_inno_configuration_uses_machine_wide_program_files_and_version_folder(tmp_path: Path) -> None:
     script = write_inno_script(REPO, tmp_path, tmp_path / "bundle", tmp_path / "dist", "EyeFlow", "2.3.4")
     text = script.read_text(encoding="utf-8")
+    assert '#define MyAppName "EyeFlow"' in text
     assert '#define MyAppExeName "EyeFlow 2.3.4.exe"' in text
     assert '#define MyAppDisplayName "EyeFlow 2.3.4"' in text
-    assert '#define MyVersionDirName "v2.3.4"' in text
+    assert '#define MyVersionDirName "2.3.4"' in text
     assert '#define MySetupBaseName "EyeFlow-Setup-2.3.4"' in text
     assert 'VersionInfoVersion=2.3.4.0' in text
-    assert 'DefaultDirName={localappdata}\\Programs\\{#MyInstallRootName}\\{#MyVersionDirName}' in text
-    assert 'PrivilegesRequired=lowest' in text
+    assert r'DefaultDirName={autopf}\{#MyAppName}\{#MyVersionDirName}' in text
+    assert 'PrivilegesRequired=admin' in text
+    assert 'ArchitecturesInstallIn64BitMode=x64compatible' in text
+    assert 'UsePreviousAppDir=no' in text
     assert '@BUNDLE_DIR@' not in text
     assert 'venv' not in text
 

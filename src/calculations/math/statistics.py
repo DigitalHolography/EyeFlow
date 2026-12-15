@@ -5,12 +5,13 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 
 
 DEFAULT_FLOAT_DTYPE = np.float32
 
 
-def _as_float_array(values, dtype=DEFAULT_FLOAT_DTYPE) -> np.ndarray:
+def _as_float_array(values: ArrayLike, dtype: DTypeLike = DEFAULT_FLOAT_DTYPE) -> np.ndarray:
     return np.asarray(values, dtype=dtype)
 
 
@@ -41,10 +42,10 @@ def _nan_result_for_reduction(
 
 
 def nanmean(
-    values,
+    values: ArrayLike,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    dtype=DEFAULT_FLOAT_DTYPE,
+    dtype: DTypeLike = DEFAULT_FLOAT_DTYPE,
 ) -> np.ndarray:
     """Return a warning-free NaN-aware mean using the shared float policy."""
     array = _as_float_array(values, dtype)
@@ -54,10 +55,10 @@ def nanmean(
 
 
 def nanmedian(
-    values,
+    values: ArrayLike,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    dtype=DEFAULT_FLOAT_DTYPE,
+    dtype: DTypeLike = DEFAULT_FLOAT_DTYPE,
 ) -> np.ndarray:
     """Return a warning-free NaN-aware median using the shared float policy."""
     array = _as_float_array(values, dtype)
@@ -92,10 +93,10 @@ def partition_median_inplace(values: np.ndarray) -> np.ndarray:
 
 
 def nansum(
-    values,
+    values: ArrayLike,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    dtype=DEFAULT_FLOAT_DTYPE,
+    dtype: DTypeLike = DEFAULT_FLOAT_DTYPE,
 ) -> np.ndarray:
     """Return a NaN-aware sum using the shared float policy."""
     array = _as_float_array(values, dtype)
@@ -103,10 +104,10 @@ def nansum(
 
 
 def nanmin(
-    values,
+    values: ArrayLike,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    dtype=DEFAULT_FLOAT_DTYPE,
+    dtype: DTypeLike = DEFAULT_FLOAT_DTYPE,
 ) -> np.ndarray:
     """Return a warning-free NaN-aware minimum, including empty inputs."""
     array = _as_float_array(values, dtype)
@@ -128,10 +129,10 @@ def nanmin(
 
 
 def nanmax(
-    values,
+    values: ArrayLike,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    dtype=DEFAULT_FLOAT_DTYPE,
+    dtype: DTypeLike = DEFAULT_FLOAT_DTYPE,
 ) -> np.ndarray:
     """Return a warning-free NaN-aware maximum, including empty inputs."""
     array = _as_float_array(values, dtype)
@@ -205,10 +206,10 @@ def _nanarg_reduction(
 
 
 def nanargmin(
-    values,
+    values: ArrayLike,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    dtype=DEFAULT_FLOAT_DTYPE,
+    dtype: DTypeLike = DEFAULT_FLOAT_DTYPE,
 ) -> np.ndarray:
     """Return a NaN-aware argmin, using ``-1`` for empty/all-NaN slices."""
     return _nanarg_reduction(
@@ -217,10 +218,10 @@ def nanargmin(
 
 
 def nanargmax(
-    values,
+    values: ArrayLike,
     axis: int | tuple[int, ...] | None = None,
     keepdims: bool = False,
-    dtype=DEFAULT_FLOAT_DTYPE,
+    dtype: DTypeLike = DEFAULT_FLOAT_DTYPE,
 ) -> np.ndarray:
     """Return a NaN-aware argmax, using ``-1`` for empty/all-NaN slices."""
     return _nanarg_reduction(
@@ -232,7 +233,9 @@ safe_nanmean = nanmean
 safe_nanmedian = nanmedian
 
 
-def nanmean_float32(values, axis=None):
+def nanmean_float32(
+    values: ArrayLike, axis: int | tuple[int, ...] | None = None,
+) -> NDArray[np.float32] | np.float32:
     array = np.asarray(values, dtype=np.float32)
     finite = np.isfinite(array)
     count = np.sum(finite, axis=axis)

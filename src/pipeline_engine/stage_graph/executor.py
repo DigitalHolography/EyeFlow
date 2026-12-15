@@ -1,8 +1,12 @@
 """Execute stages and coordinate handoffs through explicit responsibility owners."""
 
-from collections.abc import Mapping
+from __future__ import annotations
+
+from collections.abc import Generator, Mapping, Sequence
+from concurrent.futures import Future
 from contextlib import nullcontext
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 from data_manager import DataManager
 from input_output.schema.output_payload import DatasetValue
@@ -11,11 +15,16 @@ from input_output.writers.h5 import h5_write_checkpoint
 from utils.logger import Logger
 
 from pipeline_engine.execution.protocol import emit, InvocationOutcome
+from pipeline_engine.execution.suspension import StageWait, run_to_completion
 from pipeline_engine.resources import current_resources
 from pipeline_engine.stage_graph.artifacts import ArtifactDispatcher
 from pipeline_engine.stage_graph.journal import StageJournal
 from pipeline_engine.stage_graph.products import ProductStore
 from pipeline_engine.stage_graph.scope import GraphScope
+
+if TYPE_CHECKING:
+    from pipeline_engine.execution.background_artifacts import ArtifactJob
+    from pipeline_engine.stage_graph.model import StageSpec
 
 
 class StageSkipped(Exception):
@@ -68,9 +77,9 @@ class StageAccess:
 
 
 class StageGraphExecutor:
-    def __init__(self, definition, context, checkpoint, checkpoint_factory):
+    def __init__(self, definition, context, commit_outer, checkpoint_factory):
         self.definition, self.context = definition, context
-        self.outer, self.checkpoint_factory = checkpoint, checkpoint_factory
+        self.commit_outer, self.checkpoint_factory = commit_outer, checkpoint_factory
         self.plan = definition.plan(external_products=context.product_inputs)
         self.products = ProductStore(self.plan)
         self.data = DataManager(context.runtime.work_h5.storage, owner_id=context.product_owner_id)
@@ -83,15 +92,29 @@ class StageGraphExecutor:
         self.api = StageAccess(self)
         self._checkpoints, self._paths = [], {}
         self._writing = False
+        self._external_inputs = {}
+        self._artifact_wait_started = {}
         self.pipeline_name = context.runtime.pipeline_name
         self.variant_name = (
             context.execution_variant.name if context.execution_variant is not None else "shared"
         )
         for alias, handle in context.product_inputs.items():
-            if handle is not None:
-                self.products.record_accepted(alias, handle)
+            if isinstance(handle, Future):
+                self._external_inputs[alias] = handle
             else:
-                self.products.record_failed(alias, "Upstream product unavailable.")
+                self._bind_input(alias, handle)
+
+    def _bind_input(self, alias: str, handle):
+        if handle is not None:
+            self.products.record_accepted(alias, handle)
+        else:
+            self.products.record_failed(alias, "Upstream product unavailable.")
+
+    def _resolve_external_inputs(self) -> None:
+        for alias, future in tuple(self._external_inputs.items()):
+            if future.done():
+                self._bind_input(alias, future.result())
+                del self._external_inputs[alias]
 
     def _record(self, paths=()):
         started = perf_counter()
@@ -113,7 +136,7 @@ class StageGraphExecutor:
     def _advance_checkpoints(self, paths=()):
         for checkpoint in self._checkpoints:
             checkpoint.commit(paths)
-        self.outer.commit(paths)
+        self.commit_outer(paths)
 
     def handoff(self, name, value):
         self.scope.validate()
@@ -175,14 +198,18 @@ class StageGraphExecutor:
         Logger.log(f"[HANDOFF] {self.context.runtime.pipeline_name}/{stage.id}: {name} committed.")
         self.context._start_artifacts()
         self.artifacts.notify()
-        self.artifacts.dispatch(self._run_stage)
+        self.artifacts.dispatch(self._run_artifact_stage)
         return snapshot
 
     def _guard_write(self):
         if not self._writing:
             raise RuntimeError("Graph stages persist products through ctx.dag.handoff(), not direct HDF5 writes.")
 
-    def run(self):
+    def run(self) -> InvocationOutcome:
+        return run_to_completion(self.steps())
+
+    def steps(self) -> Generator[StageWait, None, InvocationOutcome]:
+        """Run ready stages and yield only when a dependency is still pending."""
         ctx = self.context
         previous = ctx.output.h5._write_guard
         ctx.output.h5._write_guard = self._guard_write
@@ -190,24 +217,11 @@ class StageGraphExecutor:
             with self.scope.activate(self.api):
                 self._record()
                 emit("GraphStarted", journal=self.journal.attributes())
-                for name in self.plan.order:
-                    stage = self.plan.stage_by_id[name]
-                    if self.journal.statuses[name] != "pending":
-                        continue
-                    missing = [key for key in stage.requires if not self.products.has(key)]
-                    missing += [key for key in stage.after if self.journal.statuses[key] != "succeeded"]
-                    if missing:
-                        self.journal.mark(name, "skipped", "Unavailable dependencies: " + ", ".join(missing))
-                        self._record()
-                        emit("StageSkipped", stage=name, error=self.journal.skips[name])
-                        Logger.log_perf(
-                            f"pipeline={self.pipeline_name} variant={self.variant_name} "
-                            f"stage={name} status=skipped at={self.journal.timings[name]['end']:.6f} "
-                            f"reason=unavailable_dependencies"
-                        )
-                        self.artifacts.dispatch(self._run_stage)
-                    else:
-                        self._run_stage(stage)
+                while "pending" in self.journal.statuses.values():
+                    self._resolve_external_inputs()
+                    waiting = self._run_ready_stage()
+                    if waiting is not None:
+                        yield waiting
                 if self.journal.failures:
                     raise RuntimeError("; ".join(f"{name}: {error}" for name, error in self.journal.failures.items()))
                 blocked = [stage.id for stage in self.definition.stages
@@ -226,19 +240,77 @@ class StageGraphExecutor:
             finally:
                 self.data.close_resources()
 
-    def _run_stage(self, stage):
-        ctx = self.context
-        wait_started = perf_counter()
-        if not self.artifacts.wait(stage):
-            self.journal.mark(stage.id, "skipped", "Required artifact export failed.")
-            self._record()
-            emit("StageSkipped", stage=stage.id, error=self.journal.skips[stage.id])
-            Logger.log_perf(
-                f"pipeline={self.pipeline_name} variant={self.variant_name} "
-                f"stage={stage.id} status=skipped artifact_wait={perf_counter() - wait_started:.3f}s"
-            )
+    def _run_ready_stage(self) -> StageWait | None:
+        products, artifacts = [], []
+        for name in self.plan.order:
+            if self.journal.statuses[name] != "pending" or any(
+                self.journal.statuses[parent] == "pending" for parent in self.plan.dependencies(name)
+            ):
+                continue
+            stage = self.plan.stage_by_id[name]
+            missing = [key for key in stage.requires if not self.products.has(key) and key not in self._external_inputs]
+            missing += [key for key in stage.after if self.journal.statuses[key] != "succeeded"]
+            if missing:
+                self._skip_stage(stage, "Unavailable dependencies: " + ", ".join(missing))
+                return None
+            inputs = [self._external_inputs[key] for key in (*stage.requires, *stage.optional_requires)
+                      if key in self._external_inputs]
+            jobs = self.artifacts.dependencies(stage)
+            unfinished = self._unfinished_artifacts(stage, jobs)
+            if inputs or unfinished:
+                products.extend(inputs)
+                artifacts.extend(unfinished)
+                continue
+            self._run_stage_after_artifacts(stage, jobs)
+            return None
+        if not (products or artifacts):
+            raise RuntimeError("No stage can run. Check stage prerequisites.")
+        return StageWait(tuple(dict.fromkeys(products)), tuple(dict.fromkeys(artifacts)))
+
+    def _run_artifact_stage(self, stage: StageSpec) -> None:
+        # Early dispatch can happen inside a producer's checkpoint. Leave a
+        # blocked stage queued until the main loop reaches a stage boundary.
+        if any(key in self._external_inputs for key in stage.optional_requires):
             return
-        artifact_waited = perf_counter() - wait_started
+        if stage.wait_for_artifacts and any(
+            self.journal.statuses[parent] in {"pending", "running"} for parent in self.plan.ancestors(stage.id)
+        ):
+            return
+        jobs = self.artifacts.dependencies(stage)
+        if self._unfinished_artifacts(stage, jobs):
+            return
+        self.artifacts.record_dispatch()
+        self._run_stage_after_artifacts(stage, jobs)
+
+    def _unfinished_artifacts(self, stage: StageSpec, jobs: Sequence[ArtifactJob]) -> list[Future]:
+        unfinished = [job.future for job in jobs if job.future is not None and not job.future.done()]
+        if unfinished:
+            self._artifact_wait_started.setdefault(stage.id, perf_counter())
+        return unfinished
+
+    def _run_stage_after_artifacts(self, stage: StageSpec, jobs: Sequence[ArtifactJob]) -> None:
+        now = perf_counter()
+        waited = now - self._artifact_wait_started.pop(stage.id, now)
+        failed = [job.label for job in jobs
+                  if job.status == "failed"
+                  or (job.future is not None and (job.future.cancelled() or job.future.exception() is not None))]
+        if failed:
+            self._skip_stage(stage, "Required artifact export failed: " + ", ".join(failed))
+        else:
+            self._run_stage(stage, waited)
+
+    def _skip_stage(self, stage: StageSpec, reason: str) -> None:
+        self.journal.mark(stage.id, "skipped", reason)
+        for product in stage.products:
+            self.products.record_failed(product.id, reason)
+        self._record()
+        emit("StageSkipped", stage=stage.id, error=reason)
+        Logger.log_perf(f"pipeline={self.pipeline_name} variant={self.variant_name} "
+                        f"stage={stage.id} status=skipped reason={reason}")
+        self.artifacts.dispatch(self._run_artifact_stage)
+
+    def _run_stage(self, stage: StageSpec, artifact_waited: float = 0.0) -> None:
+        ctx = self.context
         previous_figure = ctx._figure_job, ctx._figure_count
         ctx._figure_job, ctx._figure_count = None, 0
         jobs_before = len(ctx._artifact_jobs)
@@ -304,7 +376,7 @@ class StageGraphExecutor:
         self._record()
         emit({"failed": "StageFailed", "skipped": "StageSkipped", "succeeded": "StageFinished"}[self.journal.statuses[stage.id]],
              stage=stage.id, error=self.journal.failures.get(stage.id) or self.journal.skips.get(stage.id))
-        self.artifacts.dispatch(self._run_stage)
+        self.artifacts.dispatch(self._run_artifact_stage)
         Logger.log_perf(
             f"END pipeline={self.pipeline_name} variant={self.variant_name} "
             f"stage={stage.id} status={self.journal.statuses[stage.id]} "

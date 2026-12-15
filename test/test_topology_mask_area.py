@@ -57,7 +57,9 @@ def test_mask_derived_flow_keeps_equivalent_diameter_model() -> None:
         (segments.topology,),
         pixel_size_mm=0.1,
     )
-    artery = circular_lumen_flow(segments.projected_signal, diameters[0])
+    artery = circular_lumen_flow(
+        segments.projected_signal, diameters[0], vessel_size_correction=True,
+    )
     diameter_mm = areas[0][0] * 0.1 / radial_widths
     area = np.float32(np.pi / 4.0) * diameter_mm**2
     expected = np.float32(2.0) / np.sqrt(
@@ -107,7 +109,7 @@ def test_overlapping_measurements_use_thickness_and_add_histogram_samples(tmp_pa
     schema = EyeFlowOutputPaths.active().segmentation
     with h5py.File(tmp_path / "geometry.h5", "w") as file:
         PipelineH5Output(file).write_many(outputs)
-        assert "Segmentation/Annuli" not in file
+        assert "ImageFeatures/Annuli" not in file
         assert file[schema.artery.segment_mask_area].shape[-1] == geometry.ring_count
         np.testing.assert_allclose(file[schema.artery.lumen_diameter][:][valid],
                                    diameters[0][valid] / 0.01, rtol=1e-6)

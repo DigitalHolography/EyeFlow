@@ -2,9 +2,24 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 
 import numpy as np
+
+
+@dataclass(frozen=True)
+class _AnnulusImage:
+    shape: tuple[int, int]
+    center: tuple[float, float]
+    radius_scale_pixels: float
+
+    @cached_property
+    def radius_squared(self) -> np.ndarray:
+        # Managed topology snapshots retain the frame fields and omit this grid.
+        radius_sq = _normalized_radius_squared(self.shape, self.center, self.radius_scale_pixels)
+        radius_sq.setflags(write=False)
+        return radius_sq
 
 
 @dataclass(frozen=True)
@@ -19,15 +34,73 @@ class AnnulusGeometry:
     ring_stride_frac: float | None = None
     clip_outer_radius: bool = True
 
+    _image: _AnnulusImage | None = field(default=None, repr=False, compare=False, kw_only=True)
+
     @property
     def stride_frac(self) -> float:
         """Radial displacement, independently of measurement support."""
         return self.ring_width_frac if self.ring_stride_frac is None else self.ring_stride_frac
 
+    def set_image(self, image_shape: tuple[int, int], optic_disc_center) -> None:
+        """Bind the native frame and invalidate the grid when its geometry changes."""
+        shape = _validated_image_shape(image_shape)
+        center = _validated_center_xy(optic_disc_center)
+        image = self._image
+        if image is not None and image.shape == shape and image.center == center:
+            return
+        scale = self.radius_scale_pixels(shape)
+        object.__setattr__(self, "_image", _AnnulusImage(shape, center, scale))
+
+    def _require_image(self) -> _AnnulusImage:
+        image = self._image
+        if image is None:
+            raise ValueError("Call set_image() to set the image shape and optic-disc center first.")
+        return image
+
+    def radius_scale_pixels(self, image_shape: tuple[int, int] | None = None) -> float:
+        """Return the normalization scale for the bound or explicitly supplied shape."""
+        if image_shape is None:
+            return self._require_image().radius_scale_pixels
+        shape = tuple(image_shape)
+        image = self._image
+        if image is not None and image.shape == shape:
+            return image.radius_scale_pixels
+        return max(image_half_diagonal(*shape), 1.0)
+
+    def radius_squared(self) -> np.ndarray:
+        """Return the bound frame's cached read-only squared distances."""
+        return self._require_image().radius_squared
+
+    def annulus_mask(
+        self,
+        inner_radius_frac: float,
+        outer_radius_frac: float,
+    ) -> np.ndarray:
+        """Select pixels between the supplied radii using the shared grid."""
+        return _mask_from_radius_squared(self.radius_squared(), inner_radius_frac, outer_radius_frac)
+
+    def section_bounds(self, ring_index: int) -> tuple[float, float]:
+        """Return the radial bounds used for one measured vessel segment."""
+        inner = self.inner_radius_frac + ring_index * self.stride_frac
+        length = self.ring_width_frac if self.segment_length_frac is None else self.segment_length_frac
+        outer = inner + length
+        return inner, min(self.outer_radius_frac, outer) if self.clip_outer_radius else outer
+
+    def section_masks(self) -> np.ndarray:
+        """Return the configured annuli for branch-centered sampling."""
+        image = self._require_image()
+        masks = np.empty((self.ring_count, *image.shape), dtype=bool)
+        if self.ring_count:
+            radius_sq = image.radius_squared
+            for ring_index, mask in enumerate(masks):
+                inner, outer = self.section_bounds(ring_index)
+                mask[:] = _mask_from_radius_squared(radius_sq, inner, outer)
+        return masks
+
     def metadata(self, image_shape) -> dict:
         """Resolved geometry in both native pixels and half-diagonal fractions."""
-        scale = max(image_half_diagonal(*image_shape), 1.0)
-        bounds = np.asarray([section_bounds(self, i) for i in range(self.ring_count)],
+        scale = self.radius_scale_pixels(image_shape)
+        bounds = np.asarray([self.section_bounds(i) for i in range(self.ring_count)],
                             dtype=np.float64).reshape(-1, 2)
         return {
             "annulus_size_pixels": self.ring_width_frac * scale,
@@ -47,20 +120,10 @@ def section_masks(
 ) -> np.ndarray:
     """Return the annuli in which branch-centered maps are sampled."""
 
-    length = settings.segment_length_frac
-    if length is None:
-        length = settings.ring_width_frac
-    return np.asarray(
-        [
-            annulus_mask(
-                image_shape,
-                optic_disc_center,
-                *_ring_bounds(settings, ring_index, length),
-            )
-            for ring_index in range(settings.ring_count)
-        ],
-        dtype=bool,
-    ).reshape((settings.ring_count, *image_shape))
+    if settings.ring_count == 0:
+        return np.empty((0, *image_shape), dtype=bool)
+    settings.set_image(image_shape, optic_disc_center)
+    return settings.section_masks()
 
 
 def annulus_mask(
@@ -74,30 +137,34 @@ def annulus_mask(
     Radii are fractions of the image half-diagonal, so moving the optic disc
     translates the annulus without changing its size.
     """
+    radius_sq = _normalized_radius_squared(
+        _validated_image_shape(image_shape), _validated_center_xy(optic_disc_center),
+    )
+    return _mask_from_radius_squared(radius_sq, inner_radius_frac, outer_radius_frac)
 
-    ny, nx = _validated_image_shape(image_shape)
-    cx, cy = _validated_center_xy(optic_disc_center)
-    scale = np.float32(1.0 / max(image_half_diagonal(ny, nx), 1.0))
+
+def _normalized_radius_squared(
+    image_shape: tuple[int, int], optic_disc_center: tuple[float, float],
+    radius_scale_pixels: float | None = None,
+) -> np.ndarray:
+    ny, nx = image_shape
+    cx, cy = optic_disc_center
+    if radius_scale_pixels is None:
+        radius_scale_pixels = max(image_half_diagonal(ny, nx), 1.0)
+    scale = np.float32(1.0 / radius_scale_pixels)
     y_distance = (
         np.arange(ny, dtype=np.float32)[:, None] - np.float32(cy)
     ) * scale
     x_distance = (
         np.arange(nx, dtype=np.float32)[None, :] - np.float32(cx)
     ) * scale
-    radius_sq = x_distance**2 + y_distance**2
+    return x_distance**2 + y_distance**2
+
+
+def _mask_from_radius_squared(
+    radius_sq: np.ndarray, inner_radius_frac: float, outer_radius_frac: float,
+) -> np.ndarray:
     return (radius_sq > inner_radius_frac**2) & (radius_sq <= outer_radius_frac**2)
-
-
-def _ring_bounds(
-    settings: AnnulusGeometry,
-    ring_index: int,
-    length: float | None = None,
-) -> tuple[float, float]:
-    inner = settings.inner_radius_frac + ring_index * settings.stride_frac
-    if length is None:
-        length = settings.ring_width_frac
-    outer = inner + length
-    return inner, min(settings.outer_radius_frac, outer) if settings.clip_outer_radius else outer
 
 
 def section_bounds(
@@ -106,7 +173,7 @@ def section_bounds(
 ) -> tuple[float, float]:
     """Return the radial bounds used for one measured vessel segment."""
 
-    return _ring_bounds(settings, ring_index, settings.segment_length_frac)
+    return settings.section_bounds(ring_index)
 
 
 def image_half_diagonal(ny: int, nx: int) -> float:

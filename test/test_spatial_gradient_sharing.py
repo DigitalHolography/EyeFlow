@@ -41,10 +41,8 @@ def gradient_input(tmp_path):
             vessels=SimpleNamespace(artery=vessel, vein=vessel.copy()),
             optic_disc=OpticDisc(None, (4.0, 8.0), 2.0, 2.0),
         ),
-        holodoppler=SimpleNamespace(
-            pixel_pitch=PixelPitch(20e-6, 20e-6),
-            timing=SimpleNamespace(dt_seconds=0.1),
-        ),
+        pixel_pitch=PixelPitch(20e-6, 20e-6),
+        timing=SimpleNamespace(dt_seconds=0.1),
     )
     path = tmp_path / "hd.h5"
     values = np.arange(9 * 9, dtype=np.float32).reshape(9, 9) ** 2
@@ -117,8 +115,15 @@ def test_cache_requires_compatible_measurement_settings(gradient_input):
     filters = (7, 6, 8, 0.6, 5)
     with h5py.File(path, "a") as hd:
         original = continuous_gradient_key(hd["moment0ff"], masks, plans, settings, filters)
+        plans["artery"].freeze_spatial_fingerprint()
+        plans["vein"].freeze_spatial_fingerprint()
         # Distinct Python wrappers for the same HDF5 object must still hit.
-        assert original == continuous_gradient_key(hd["moment0ff"], masks, plans, settings, filters)
+        with patch("calculations.vessel_segments.sampling.models.blake2b", side_effect=AssertionError("rehash")):
+            assert original == continuous_gradient_key(hd["moment0ff"], masks, plans, settings, filters)
+        changed = replace(plans["vein"], rotation_degrees=plans["vein"].rotation_degrees + 1)
+        assert original != continuous_gradient_key(
+            hd["moment0ff"], masks, {**plans, "vein": changed}, settings, filters,
+        )
         settings = replace(settings, pixel_size_mm=0.03)
         assert original != continuous_gradient_key(
             hd["moment0ff"], masks, plans, settings, filters,

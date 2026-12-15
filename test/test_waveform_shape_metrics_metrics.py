@@ -271,9 +271,7 @@ class WaveformShapeMetricsTests(unittest.TestCase):
                 np.zeros((8, 8), dtype=bool), (3.0, 2.0), None, None
             ),
             source=SimpleNamespace(
-                holodoppler=SimpleNamespace(
-                    timing=SimpleNamespace(dt_seconds=np.float32(0.01)),
-                ),
+                timing=SimpleNamespace(dt_seconds=np.float32(0.01)),
             ),
         )
 
@@ -376,9 +374,7 @@ class WaveformShapeMetricsTests(unittest.TestCase):
                 np.zeros((8, 8), dtype=bool), (3.0, 2.0), None, None
             ),
             source=SimpleNamespace(
-                holodoppler=SimpleNamespace(
-                    timing=SimpleNamespace(dt_seconds=np.float32(0.01)),
-                ),
+                timing=SimpleNamespace(dt_seconds=np.float32(0.01)),
             ),
         )
         metrics = {

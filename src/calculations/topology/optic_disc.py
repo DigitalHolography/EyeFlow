@@ -4,18 +4,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from numbers import Integral, Real
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from .geometry import (
     AnnulusGeometry,
+    _AnnulusImage,
     annulus_count,
     _validated_center_xy,
     _validated_image_shape,
     image_half_diagonal,
 )
 
-DEFAULT_OPTIC_DISC_DIAMETER_MM = 1.91
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike
+
+DEFAULT_OPTIC_DISC_DIAMETER_MM = 1.921
 
 
 @dataclass(frozen=True, eq=False)
@@ -27,6 +32,7 @@ class OpticDisc:
     width: float | None
     height: float | None
     is_fallback: bool = False
+    mask_is_reconstructed: bool = False
 
     def __post_init__(self) -> None:
         center = _validated_center_xy(self.center)
@@ -48,25 +54,20 @@ class OpticDisc:
         object.__setattr__(self, "width", width)
         object.__setattr__(self, "height", height)
 
+    @property
+    def has_measured_mask(self) -> bool:
+        return self.mask is not None and not (self.is_fallback or self.mask_is_reconstructed)
+
     @classmethod
-    def from_measurements(
+    def resolve_measurements(
         cls,
-        mask,
-        center,
-        width,
-        height,
+        mask: ArrayLike | None,
+        center: ArrayLike | None,
+        width: ArrayLike | None,
+        height: ArrayLike | None,
         image_shape: tuple[int, int],
-        *,
-        pixel_pitch_mm: float | None = None,
-    ) -> OpticDisc:
-        """Resolve incomplete DopplerView measurements for one image frame.
-
-        A finite, nonempty mask supplies any missing center or dimensions.  If
-        the mask is invalid, or neither a usable mask nor complete geometry is
-        available, a centered circular disc of diameter 1.91 mm is used.
-        The fallback requires the native isotropic pixel pitch in mm/pixel.
-        """
-
+    ) -> OpticDisc | None:
+        """Resolve supplied geometry, filling missing values from a usable mask."""
         ny, nx = _validated_image_shape(image_shape)
         resolved_mask, invalid_mask = _resolved_source_mask(mask, (ny, nx))
         resolved_center = _valid_center_or_none(center)
@@ -95,13 +96,14 @@ class OpticDisc:
             and resolved_height is not None
         ):
             return cls(
-                None,
+                _ellipse_mask((ny, nx), resolved_center, resolved_width, resolved_height),
                 resolved_center,
                 resolved_width,
                 resolved_height,
+                mask_is_reconstructed=True,
             )
 
-        return cls.centered_fallback((ny, nx), pixel_pitch_mm=pixel_pitch_mm)
+        return None
 
     @classmethod
     def centered_fallback(
@@ -110,7 +112,7 @@ class OpticDisc:
         *,
         pixel_pitch_mm: float | None,
     ) -> OpticDisc:
-        """Return a clipped, image-centered circle with a 1.91 mm diameter."""
+        """Return a clipped, image-centered circle with the default physical diameter."""
         ny, nx = _validated_image_shape(image_shape)
         pitch = _optional_positive_scalar(pixel_pitch_mm, "pixel pitch in mm")
         if pitch is None:
@@ -140,6 +142,7 @@ class OpticDisc:
             width=self.height,
             height=self.width,
             is_fallback=self.is_fallback,
+            mask_is_reconstructed=self.mask_is_reconstructed,
         )
 
     def mask_for(self, image_shape: tuple[int, int]) -> np.ndarray:
@@ -154,13 +157,7 @@ class OpticDisc:
                 )
             return self.mask.copy()
         width, height = self._required_dimensions("reconstruct the optic-disc mask")
-        center_x, center_y = self.center
-        y, x = np.indices((ny, nx), dtype=np.float32)
-        x_radius = np.float32(width / 2.0)
-        y_radius = np.float32(height / 2.0)
-        return ((x - np.float32(center_x)) / x_radius) ** 2 + (
-            (y - np.float32(center_y)) / y_radius
-        ) ** 2 <= 1.0
+        return _ellipse_mask((ny, nx), self.center, width, height)
 
     def subtract_from(self, vessel_mask) -> np.ndarray:
         """Return a boolean vessel mask with optic-disc pixels removed."""
@@ -266,6 +263,7 @@ class OpticDisc:
         self._required_dimensions("derive annulus geometry")
         ny, nx = _validated_image_shape(image_shape)
         radius_scale = max(image_half_diagonal(ny, nx), 1.0)
+        image = _AnnulusImage((ny, nx), self.center, radius_scale)
         if count_based:
             stride = radius_scale / number_of_radii_in_half_diagonal
             size = 2.0 * stride
@@ -291,6 +289,7 @@ class OpticDisc:
                 segment_length_frac=size / radius_scale,
                 ring_stride_frac=stride / radius_scale,
                 clip_outer_radius=False,
+                _image=image,
             )
         size = float(annulus_size) if annulus_size is not None else max(nx, ny) / float(
             number_of_radii_in_fov if legacy else 25
@@ -307,12 +306,28 @@ class OpticDisc:
             ring_count=count,
             segment_length_frac=radial_width,
             ring_stride_frac=stride / radius_scale,
+            _image=image,
         )
 
     def _required_dimensions(self, purpose: str) -> tuple[float, float]:
         if self.width is None or self.height is None:
             raise ValueError(f"optic-disc width and height are required to {purpose}.")
         return self.width, self.height
+
+
+def _ellipse_mask(
+    image_shape: tuple[int, int],
+    center: tuple[float, float],
+    width: float,
+    height: float,
+) -> np.ndarray:
+    center_x, center_y = center
+    y, x = np.indices(image_shape, dtype=np.float32)
+    x_radius = np.float32(width / 2.0)
+    y_radius = np.float32(height / 2.0)
+    return ((x - np.float32(center_x)) / x_radius) ** 2 + (
+        (y - np.float32(center_y)) / y_radius
+    ) ** 2 <= 1.0
 
 
 def _optional_positive_scalar(value, name: str) -> float | None:

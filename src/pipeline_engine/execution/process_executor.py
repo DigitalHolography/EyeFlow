@@ -92,9 +92,10 @@ class ProcessExecutor:
     def invocation_id(self, pipeline, variant=None):
         return PipelineInvocationId(self.run_id, pipeline.name, variant)
 
-    def product_inputs(self, pipeline, variant=None):
+    def product_inputs(self, pipeline, variant=None, *, deferred=False):
         identity = self.invocation_id(pipeline, variant)
-        return {item.alias: self.registry.get(item.resolve(identity)) for item in pipeline.product_requires}
+        bind = self.registry.binding if deferred else self.registry.get
+        return {item.alias: bind(item.resolve(identity)) for item in pipeline.product_requires}
 
     def start(self, pipeline):
         request = self.budget.default_request(threads=min(4, max(1, self.budget.cpu_limit // 2)))
@@ -122,7 +123,11 @@ class ProcessExecutor:
         directory.mkdir()
         instance = pipeline.instantiate()
         entry = getattr(instance, "func", type(instance))
-        initial = dump_result(self.state, self.model.storage)
+        state_keys = pipeline.process_state_keys
+        initial_state = self.state if state_keys is None else {
+            key: self.state[key] for key in state_keys if key in self.state
+        }
+        initial = dump_result(initial_state, self.model.storage)
         acknowledgements = self.context.Queue(maxsize=1)
         self._acks[pipeline.name] = acknowledgements
         account = self.budget.memory_account()

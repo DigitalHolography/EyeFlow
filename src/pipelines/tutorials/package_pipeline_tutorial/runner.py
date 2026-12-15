@@ -1,7 +1,9 @@
 """Implementation module for the package pipeline tutorial."""
 
+from pipeline_engine import PipelineContext
 
-def run_package_pipeline_tutorial(ctx) -> None:
+
+def run_package_pipeline_tutorial(ctx: PipelineContext) -> None:
     """No-op pipeline body.
 
     Add real logic here when the pipeline grows beyond a single file. The

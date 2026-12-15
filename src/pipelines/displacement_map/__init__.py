@@ -1,6 +1,6 @@
 """Dense retinal displacement-map pipeline."""
 
-from pipeline_engine import PipelineOption, pipeline
+from pipeline_engine import PipelineContext, PipelineOption, StageGraph, pipeline
 from pipeline_engine.product_exchange import ProductRequirement
 
 from .runner import run_displacement_map, run_displacement_profiles
@@ -21,7 +21,7 @@ from .runner import displacement_graph, displacement_profiles_graph
     run_once=True,
     graph_factory=displacement_graph,
 )
-def run(ctx):
+def run(ctx: PipelineContext) -> StageGraph:
     """Entrypoint called by the pipeline runtime."""
 
     return run_displacement_map(ctx)
@@ -51,7 +51,7 @@ def run(ctx):
     execution_mode="process",
     run_once=True,
 )
-def run_profiles(ctx):
+def run_profiles(ctx: PipelineContext) -> StageGraph:
     """Run the later analysis after fields, topology, and timing are ready."""
 
     return run_displacement_profiles(ctx)
