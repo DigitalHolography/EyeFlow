@@ -63,6 +63,9 @@ def _calibration(ctx):
 
 def _spatial(ctx):
     spectra = ctx.inputs.hd.as_holodoppler().spectrograms()
+    if spectra is None:
+        ctx.dag.handoff("spatial", {})
+        return
     try:
         values = preprocess_spectrograms(spectra, optional_capillary_zones(ctx))
     except (KeyError, TypeError, ValueError) as exc:
@@ -111,6 +114,13 @@ def _figures(ctx):
         export_spectrogram_figures(ctx.output, dt_seconds=dt)
 
 
+def spatial_spectra_graph(*, options: Iterable[str] = ()) -> StageGraph:
+    return StageGraph((
+        StageSpec("spatial", _spatial, products=(ProductSpec("spatial", pack=_packed, exposed=True),),
+                  inputs=(InputUse("hd.spectrograms", InputAccess.STREAM),)),
+    ))
+
+
 def spectral_graph(*, options: Iterable[str] = ()) -> StageGraph:
     product = lambda name: (ProductSpec(name, pack=_packed),)
     return StageGraph((
@@ -118,13 +128,10 @@ def spectral_graph(*, options: Iterable[str] = ()) -> StageGraph:
                   inputs=(InputUse("hd.spectrograms", InputAccess.METADATA, optional=True),)),
         StageSpec("sampling", _sampling, requires=("source",), products=product("sampling")),
         StageSpec("calibration", _calibration, requires=("source", "sampling"), products=product("calibration")),
-        StageSpec("spatial", _spatial, requires=("source",), products=product("spatial"),
-                  # This selected stage always consumes a valid present video.
-                  # Absence remains the source stage's existing skip path.
-                  inputs=(InputUse("hd.spectrograms", InputAccess.STREAM),)),
-        StageSpec("beats", _beats, requires=("spatial",), optional_requires=("calibration",), products=product("beats")),
+        StageSpec("beats", _beats, requires=("source", "spatial"), optional_requires=("calibration",), products=product("beats")),
         StageSpec("qc", _qc, requires=("spatial",), optional_requires=("beats",), products=product("qc")),
-        StageSpec("figures", _figures, requires=("spatial",), optional_requires=("calibration", "beats", "qc"), artifact=True),
+        StageSpec("figures", _figures, requires=("source", "spatial"),
+                  optional_requires=("calibration", "beats", "qc"), artifact=True),
     ))
 
 

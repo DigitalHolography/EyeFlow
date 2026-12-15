@@ -973,7 +973,7 @@ def test_small_array_planning_uses_actual_replay_region_size_for_byte_bound(tmp_
 
 
 def test_real_spectral_graph_allows_future_buffers_but_skips_absent_video(tmp_path):
-    from pipelines.low_freq_spectra.runner import spectral_graph
+    from pipelines.low_freq_spectra.runner import spatial_spectra_graph
     for present in (False, True):
         ready = Event()
         with h5py.File(tmp_path / f"spectra-{present}.h5", "w") as source, ProductStorage(directory=tmp_path / f"scratch-{present}") as storage:
@@ -991,7 +991,7 @@ def test_real_spectral_graph_allows_future_buffers_but_skips_absent_video(tmp_pa
                 ready.set()
             service._read_stream = measured
             try:
-                service.configure({"low_freq_spectra": spectral_graph()}, execution_order=("low_freq_spectra",))
+                service.configure({"spatial_spectra": spatial_spectra_graph()}, execution_order=("spatial_spectra",))
                 client.rpc("dtype", "hd", "marker")
                 if present:
                     assert ready.wait(5)

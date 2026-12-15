@@ -11,6 +11,7 @@ from input_output.reports import write_html_report, write_pdf_report
 from input_output.writers.png import REPORT_IMAGES_STATE
 from pipeline_engine import PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
+from utils.logger import Logger
 
 from .artifacts import export_moments_report_figures
 from .data import ReportData, extract_report_data
@@ -18,6 +19,12 @@ from .html import build_velocity_bvr_html
 from .pages import build_velocity_bvr_pages
 
 MOMENTS_VARIANT = "doppler_moments"
+REPORT_ARTIFACT_STAGES = (
+    "velocity_analysis/branch_figures",
+    "velocity_analysis/pulse_figures",
+    "blood_volume_rate/signals",
+    "blood_volume_rate/lumen_distributions",
+)
 
 
 def _report_data(ctx) -> None:
@@ -33,6 +40,13 @@ def _report_data(ctx) -> None:
     report = extract_report_data(ctx.output.h5)
     _warn_missing_velocities(ctx, report)
     ctx.dag.handoff("report_data", report)
+
+
+def _report_artifacts(ctx: PipelineContext) -> None:
+    with Logger.perf_stage("pdf_report/required_artifacts"):
+        failed = ctx.wait_for_artifact_stages(REPORT_ARTIFACT_STAGES)
+    if failed:
+        ctx.dag.skip("Required artifact export failed: " + ", ".join(failed))
 
 
 def _report_figures(ctx) -> None:
@@ -84,6 +98,11 @@ def pdf_report_graph(*, options: Iterable[str] = ()) -> StageGraph:
                 products=(ProductSpec("report_data"),),
             ),
             StageSpec(
+                "report_artifacts",
+                _report_artifacts,
+                requires=("report_data",),
+            ),
+            StageSpec(
                 "figures",
                 _report_figures,
                 requires=("report_data",),
@@ -93,12 +112,14 @@ def pdf_report_graph(*, options: Iterable[str] = ()) -> StageGraph:
                 "pdf",
                 _pdf_report,
                 requires=("report_data",),
+                after=("report_artifacts",),
                 artifact=True,
             ),
             StageSpec(
                 "html",
                 _html_report,
                 requires=("report_data",),
+                after=("report_artifacts",),
                 artifact=True,
             ),
         )

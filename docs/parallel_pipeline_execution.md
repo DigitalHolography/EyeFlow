@@ -9,18 +9,21 @@ publication. GUI and CLI enter through `execution.run_service`.
 Pipeline declarations may set `execution_mode="process"`; coordinator execution
 is the default. Dependency-ready work can overlap across processes and the
 coordinator. Process entry points must be importable registered pipelines.
-The current process path starts with displacement registration and its later
-profile/map analysis. Variant descendants retain coordinator execution.
+Shared topology preparation can run in a worker alongside base velocity
+estimation. Velocity analysis waits for both. After topology is ready,
+spatial spectrogram reduction can run alongside velocity analysis. Beat-resolved
+spectra use both the reduced spectra and velocity timing. Displacement
+registration and its profile/map analysis also use workers. Variant producers
+and descendants retain coordinator execution.
 `pipeline_engine/execution/scheduler.py`, `worker.py`, `process_executor.py`,
 and `protocol.py` own dispatch and bounded event queues.
 
-The coordinator opens HD/DV sources once. Workers request data through
-`pipeline_engine/io/input/` rather than reopening source HDF5 files. Requested numeric
-datasets are staged in bounded reads to local, read-only `.npy` files and
-reused; unrequested datasets are not copied. `EYEFLOW_SCRATCH_DIR` may select
-a local scratch directory. Network scratch is rejected, and exhaustion fails
-explicitly. Input mappings and worker files remain alive until their consumers
-finish.
+The coordinator opens HD/DV sources and configures `pipeline_engine/io/input/`.
+Replay-backed datasets are staged on demand in bounded reads to shared,
+read-only `.npy` files. For direct reads from local storage, each worker opens
+its own read-only HDF5 handle. `EYEFLOW_SCRATCH_DIR` may select a local scratch
+directory. Network scratch is rejected, and exhaustion fails explicitly. Input
+mappings and worker files remain alive until their consumers finish.
 
 ## Commits, failures, and resources
 
@@ -41,7 +44,9 @@ for large retained arrays. Admission estimates are not OS-enforced memory
 limits. `resources.py` owns current thresholds; measure representative input
 and scratch usage before tuning them.
 
-Reports wait for required artifact jobs and read the assembled output view.
+The Moments report joins the branch, pulse, and blood-volume-rate figures it
+reads. Per-segment cross-section images and BandRatio figures can finish
+independently. Acquisition completion joins all exports.
 The coordinator writes the accepted HDF5 locally, copies to a destination-side
 staging file, and renames it to the final path. Incomplete runs can publish
 accepted products with failure status. Analysis of the next input may overlap

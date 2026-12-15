@@ -52,6 +52,7 @@ def registerPipeline(
     native_parallelism: bool = False,
     graph_factory: Callable[..., StageGraph] | None = None,
     product_requires: Iterable | None = None,
+    process_state_keys: Iterable[str] | None = None,
 ):
     def decorator(cls):
         cls.name = name
@@ -95,6 +96,7 @@ def registerPipeline(
             native_parallelism=bool(native_parallelism),
             graph_factory=graph_factory,
             product_requires=tuple(product_requires or ()),
+            process_state_keys=_pipeline_keys(process_state_keys) if process_state_keys is not None else None,
             pipeline_factory=cls,
             source_path=_source_path(cls),
         )
@@ -122,6 +124,7 @@ def pipeline(
     native_parallelism: bool = False,
     graph_factory: Callable[..., StageGraph] | None = None,
     product_requires: Iterable | None = None,
+    process_state_keys: Iterable[str] | None = None,
 ) -> Callable[[_PipelineFunction], _PipelineFunction]:
     """Register a function pipeline.
 
@@ -159,6 +162,7 @@ def pipeline(
             native_parallelism=bool(native_parallelism),
             graph_factory=graph_factory,
             product_requires=tuple(product_requires or ()),
+            process_state_keys=_pipeline_keys(process_state_keys) if process_state_keys is not None else None,
             pipeline_factory=lambda: FunctionPipeline(
                 name=name,
                 description=description or (inspect.getdoc(func) or ""),
@@ -373,6 +377,8 @@ class PipelineDescriptor:
 
     graph_factory: Callable[..., StageGraph] | None = None
     product_requires: tuple = ()
+    # Limit the state copied at worker startup when it only needs named bindings.
+    process_state_keys: tuple[str, ...] | None = None
 
     def build_graph(
         self, options: Iterable[str] = (), *, selection: PipelineSelection | None = None,

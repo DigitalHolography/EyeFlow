@@ -16,7 +16,6 @@ from .runner import run_pdf_report, pdf_report_graph
     ],
     graph_factory=pdf_report_graph,
     input_slot="both",
-    wait_for_artifacts=True,
 )
 def run(ctx: PipelineContext) -> StageGraph:
     """Entrypoint called by the pipeline runtime."""

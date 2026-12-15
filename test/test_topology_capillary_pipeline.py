@@ -3,6 +3,7 @@
 from app_settings import UserSettings
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -24,6 +25,7 @@ from pipelines import load_pipeline_catalog
 from pipelines.topology_core.runner import capillary_zones
 from pipeline_engine import PipelineDescriptor, run_pipelines_to_output
 from pipeline_engine.execution.runtime import PipelineRunError
+from pipeline_engine.resources import ResourceBudget
 from input_output.runs.layout import HoloRunLayout
 from input_output.output_manager import OutputManager
 
@@ -73,7 +75,10 @@ def _run_topology(ctx):
     hd.flush()
     dv.flush()
     descriptors, _ = load_pipeline_catalog()
-    topology = next(item for item in descriptors if item.name == "topology_core")
+    topology = replace(
+        next(item for item in descriptors if item.name == "topology_core"),
+        execution_mode="coordinator",  # These formula tests hold writable fixtures open.
+    )
     def observe(managed):
         for key, value in managed.state.raw.items():
             ctx.state.set(key, value)
@@ -292,6 +297,49 @@ def test_capillary_zones_are_owned_by_existing_hidden_topology_pipeline():
     assert "capillary_analysis_zones" in descriptors["topology_core"].dag_produces
     assert not any(item.name.startswith("capillary") for item in [*available, *missing])
     assert "topology_core" in PipelineDAG(available).dependencies_of("velocity_analysis")
+
+
+def test_velocity_starts_with_topology_in_a_worker_and_analysis_waits_for_both(
+    source_pair: tuple[h5py.File, h5py.File],
+) -> None:
+    hd, dv = source_pair
+    hd_path, dv_path = Path(hd.filename), Path(dv.filename)
+    _write_capillary_sources(dv, hd["moment0"].shape[-2:])
+    dv["segmentation/Retina/artery_mask"][15:18, 8:26] = True
+    dv["segmentation/Retina/vein_mask"][24:27, 38:56] = True
+    hd.close()
+    dv.close()
+
+    available, _ = load_pipeline_catalog()
+    plan = PipelineDAG(available).resolve_targets(["velocity_analysis"])
+    manager = OutputManager(HoloRunLayout.from_holo(hd_path.with_suffix(".holo")))
+    events: list[tuple[str, str]] = []
+    settings = UserSettings(values={
+        "copy_hd_passthrough": False,
+        "velocity_estimation_method": "doppler_moments",
+    })
+    with ResourceBudget(cpu_threads=4, memory_bytes=1024 * 2**20).activate():
+        output = run_pipelines_to_output(
+            output_manager=manager,
+            pipelines=plan.descriptors,
+            holodoppler_h5=hd_path,
+            dopplerview_h5=dv_path,
+            settings=settings,
+            on_pipeline_start=lambda name, *_: events.append(("start", name)),
+            on_pipeline_success=lambda name: events.append(("success", name)),
+        )
+
+    velocity_start = events.index(("start", "velocity"))
+    analysis_start = events.index(("start", "velocity_analysis"))
+    assert events.index(("start", "topology_core")) < velocity_start
+    assert velocity_start < events.index(("success", "topology_core")) < analysis_start
+    assert events.index(("success", "velocity")) < analysis_start
+    with h5py.File(output) as file:
+        assert EyeFlowOutputPaths.active().segmentation.gaps in file
+        status = json.loads(file.attrs["pipeline_status"])
+        assert status["variants"]["doppler_moments"]["velocity_analysis"] == "succeeded"
+        timings = json.loads(file.attrs["stage_timings"])
+        assert timings["topology_core"]["inputs"]["process_id"] != timings["velocity"]["inputs"]["process_id"]
 
 
 @pytest.mark.parametrize("source_name", ["moment0ff", "M0FF"])

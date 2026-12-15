@@ -176,6 +176,7 @@ class ArtifactJob:
     exporter: object
     kwargs: dict
     owner: object
+    stage_scope: tuple[str, str | None] | None = None
     future: Future | None = None  # completes after publication and logging
     status: str = "prepared"
     timings: dict = field(default_factory=dict)
@@ -232,7 +233,7 @@ class BackgroundArtifacts:
     def pending(self) -> bool:
         return any(status in {"prepared", "running"} for status in self.statuses.values())
 
-    def prepare(self, label, manager, exporter, snapshotter, **kwargs) -> ArtifactJob:
+    def prepare(self, label, manager, exporter, snapshotter, *, stage_scope=None, **kwargs) -> ArtifactJob:
         if self._closed:
             raise RuntimeError("Cannot prepare artifacts for a closed acquisition")
         started = perf_counter()
@@ -251,6 +252,7 @@ class BackgroundArtifacts:
             label, temporary, snapshot, staged, manager.layout.ef_dir,
             exporter, kwargs,
             current_artifact_transaction() or self.ownership.transaction(manager.layout.ef_dir),
+            stage_scope=stage_scope,
         )
         job.timings.update(prepared_at=started, preparation_seconds=perf_counter() - started)
         with self._lock:
@@ -298,6 +300,15 @@ class BackgroundArtifacts:
                 futures = [job.future for job in self._jobs if job.future is not None]
             for future in futures:
                 future.result()
+
+    def wait_for_stages(self, stages: tuple[str, ...], variant: str | None) -> tuple[str, ...]:
+        """Join artifact jobs from the requested producer stages and variant."""
+        scopes = {(stage, variant) for stage in stages}
+        with self._lock:
+            jobs = tuple(job for job in self._jobs if job.future is not None and job.stage_scope in scopes)
+        for job in jobs:
+            job.future.result()
+        return tuple(job.label for job in jobs if job.status == "failed")
 
     def _complete(self, job, rendered):
         try:

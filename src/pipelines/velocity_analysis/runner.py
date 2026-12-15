@@ -38,6 +38,7 @@ from .artifacts import (
     export_pulse_pngs,
     export_rotated_mean_pngs,
 )
+from .artifacts.cross_sections import export_rotated_mean_snapshot, snapshot_rotated_mean_pngs
 from .artifacts.figures.flow_gifs import export_velocity_flow_gifs
 from .artifacts.figures.signal_inputs import temporal_mean_image
 from .models import VelocityAnalysis, VelocitySegmentResult
@@ -101,7 +102,7 @@ def velocity_analysis_graph(
         stages.append(StageSpec("quadrants", _quadrants, requires=("analysis", "waveform_inputs"), products=(ProductSpec("quadrants", pack=packed),)))
     stages.append(StageSpec("publish", _publish_analysis, requires=("analysis", "waveform_inputs")))
     if has_segments:
-        stages.append(StageSpec("segment_figures", _segment_figures, requires=("inputs", "segments"), artifact=True))
+        stages.append(StageSpec("branch_figures", _branch_figures, requires=("inputs", "segments"), artifact=True))
         stages.append(StageSpec("signal_figures", _signal_figures, requires=("waveform_inputs",), artifact=True))
     if pulse_figures or flow_gifs:
         stages.append(StageSpec(
@@ -112,6 +113,9 @@ def velocity_analysis_graph(
     if "segment_velocity_maps" in options:
         stages.append(StageSpec("map_videos", _map_videos,
                                 requires=("analysis", "maps", "map_video_ranges"), artifact=True))
+    if has_segments:
+        stages.append(StageSpec("segment_figures", _segment_figures, requires=("segments",),
+                                optional_requires=("waveform_inputs",), artifact=True))
     return StageGraph(tuple(stages))
 
 
@@ -214,16 +218,30 @@ def _quadrants(ctx):
         analysis.source_data, analysis.artery_segments, analysis.vein_segments, velocity=analysis.velocity))
 
 
-def _segment_figures(ctx):
+def _branch_figures(ctx: PipelineContext) -> None:
     if not ctx.output.available:
         return
     _, source, _ = ctx.dag.require("inputs")
     for name, segments in zip(("artery", "vein"), ctx.dag.require("segments")):
         if segments is None:
             continue
-        export_rotated_mean_pngs(ctx.output, segments, "arteries" if name == "artery" else "veins")
         _export_branch_identity_debug(ctx, segments, source.source.segmentation.optic_disc.center,
             segments.profile.topology.native.ring_settings, name)
+
+
+def _segment_figures(ctx: PipelineContext) -> None:
+    if not ctx.output.available:
+        return
+    segments = {name: result for name, result in zip(("arteries", "veins"), ctx.dag.require("segments"))
+                if result is not None}
+    if not segments:
+        return
+    if ctx.can_defer_artifacts:
+        ctx.defer_artifacts("rotated_mean", export_rotated_mean_snapshot,
+                            partial(snapshot_rotated_mean_pngs, segments=segments))
+    else:
+        for name, result in segments.items():
+            export_rotated_mean_pngs(ctx.output, result, name)
 
 
 def _pulse_figures(ctx, *, pngs=True, gifs=False):

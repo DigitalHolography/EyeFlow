@@ -242,6 +242,16 @@ class PipelineContext:
     def can_defer_artifacts(self) -> bool:
         return self._background_artifacts is not None and self.output.available
 
+    def wait_for_artifact_stages(self, stages: tuple[str, ...]) -> tuple[str, ...]:
+        """Wait for the current variant's selected producer stages, returning failed jobs."""
+        if self._background_artifacts is None:
+            return ()
+        from pipeline_engine.resources import suspend_compute
+
+        variant = self.execution_variant.name if self.execution_variant is not None else None
+        with suspend_compute():
+            return self._background_artifacts.wait_for_stages(stages, variant)
+
     def defer_artifacts(self, name, exporter, snapshotter, **kwargs) -> None:
         """Snapshot now; render in a separate process after this pipeline commits.
 
@@ -252,12 +262,17 @@ class PipelineContext:
         if not self.can_defer_artifacts:
             raise RuntimeError("This context has no background artifact lifecycle.")
         label = f"{self.runtime.pipeline_name}:{name}"
+        stage_scope = None
+        variant = (self.execution_variant.name
+                   if self.execution_variant is not None and self.output.h5.processing_root else None)
         if self._dag_execution is not None and self._dag_execution.active_node:
-            label = f"{self.runtime.pipeline_name}/{self._dag_execution.active_node}:{name}"
-        if self.execution_variant is not None and self.output.h5.processing_root:
-            label += f" [{self.execution_variant.name}]"
+            stage = f"{self.runtime.pipeline_name}/{self._dag_execution.active_node}"
+            stage_scope = (stage, variant)
+            label = f"{stage}:{name}"
+        if variant is not None:
+            label += f" [{variant}]"
         job = self._background_artifacts.prepare(
-            label, self.output.manager, exporter, snapshotter, **kwargs,
+            label, self.output.manager, exporter, snapshotter, stage_scope=stage_scope, **kwargs,
         )
         self._pending_artifacts.append(job)
         self._artifact_jobs.append(job)

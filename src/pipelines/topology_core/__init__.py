@@ -14,6 +14,7 @@ from .runner import run_topology_core, topology_graph
     dag_produces=["prepared_topology", "capillary_analysis_zones"],
     graph_factory=topology_graph,
     input_slot="both",
+    execution_mode="process",
     visibility="hidden",
 )
 def run(ctx: PipelineContext) -> StageGraph:
