@@ -8,6 +8,10 @@ from pathlib import Path
 from pipeline_engine.planning.base import ProcessPipeline
 
 
+class PipelineSkipped(Exception):
+    """Signal during setup that the pipeline does not apply to this invocation."""
+
+
 def _resolve_path(path: str | None) -> Path | None:
     if not path:
         return None

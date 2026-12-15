@@ -11,6 +11,7 @@ from input_output.reports import write_html_report, write_pdf_report
 from input_output.writers.png import REPORT_IMAGES_STATE
 from pipeline_engine import PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.context import require_managed_runtime
+from pipeline_engine.execution.errors import PipelineSkipped
 
 from .artifacts import export_moments_report_figures
 from .data import ReportData, extract_report_data
@@ -27,10 +28,6 @@ REPORT_ARTIFACT_STAGES = (
 
 
 def _report_data(ctx) -> None:
-    variant = getattr(getattr(ctx, "execution_variant", None), "name", None)
-    if variant not in (None, MOMENTS_VARIANT):
-        ctx.dag.skip(f"Moments reports are not produced for velocity workflow '{variant}'.")
-
     if ctx.output.h5.filename is None:
         ctx.dag.skip("No output H5 file is available for report generation.")
     if ctx.output.manager is None:
@@ -121,6 +118,8 @@ def pdf_report_graph(*, options: Iterable[str] = ()) -> StageGraph:
 
 def run_pdf_report(ctx: PipelineContext) -> StageGraph:
     require_managed_runtime(ctx, "pdf_report")
+    if ctx.execution_variant is not None and ctx.execution_variant.name != MOMENTS_VARIANT:
+        raise PipelineSkipped("PDF and HTML reports are only available for Doppler Moments.")
     return pdf_report_graph(options=ctx.options_for("pdf_report"))
 
 

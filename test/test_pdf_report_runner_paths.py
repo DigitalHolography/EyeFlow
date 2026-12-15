@@ -1,24 +1,36 @@
 """Focused contracts for moments report data, layout, and destinations."""
 
+import json
 import re
+from dataclasses import replace
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
 import h5py
 import numpy as np
 
+from app_settings import UserSettings
 from input_output.output_manager import OutputManager, OutputType
 from input_output.reports.pdf_report import write_pdf_report
 from input_output.runs.layout import HoloRunLayout
 from input_output.schema import EyeFlowOutputPaths
 from input_output.writers.h5_output import PipelineH5Output
-from pipeline_engine import PIPELINE_REGISTRY, PipelineDAG
+from pipeline_engine import (
+    PIPELINE_REGISTRY,
+    ExecutionVariant,
+    PipelineContext,
+    PipelineDAG,
+    PipelineDescriptor,
+    run_pipelines_to_output,
+)
 from pipelines import load_pipeline_catalog
+from pipelines.pdf_report import runner
 from pipelines.pdf_report.artifacts import export_moments_report_figures
 from pipelines.pdf_report.data import ReportData, extract_report_data
 from pipelines.pdf_report.pages import build_velocity_bvr_pages
 from pipelines.pdf_report.runner import REPORT_ARTIFACT_STAGES, _html_report, _pdf_report, pdf_report_graph
 from plotting.headless import close_figure
+from utils.logger import Logger
 
 
 def test_report_plan_requires_mask_geometry_without_gradient_pipeline() -> None:
@@ -40,6 +52,50 @@ def test_report_graph_keeps_pdf_html_and_figure_exports_independent() -> None:
     assert all(stage.requires == ("report_data",) for stage in graph.stages[1:])
     assert graph.stages[1].artifact_stages == REPORT_ARTIFACT_STAGES
     assert [stage.after for stage in graph.stages[2:]] == [(), ("report_artifacts",), ("report_artifacts",)]
+
+
+def test_bandratio_report_logs_one_skip_and_moments_reports_run(
+    tmp_path, inline_output_service, monkeypatch,
+) -> None:
+    def publish_velocity_variants(ctx: PipelineContext) -> None:
+        ctx.publish_execution_variants([
+            ExecutionVariant("doppler_moments", {}, "ProcessingMoments", "moments", {}),
+            ExecutionVariant("frequency_bands", {}, "ProcessingBandRatio", "bandratio", {}),
+        ])
+
+    load_pipeline_catalog()
+    velocity = PipelineDescriptor(
+        "velocity", "Velocity fixture", True, produces_execution_variants=True,
+        pipeline_factory=lambda: SimpleNamespace(name="velocity", run=publish_velocity_variants),
+    )
+    report = replace(PIPELINE_REGISTRY["pdf_report"], dag_requires=("velocity",))
+    reports = []
+    monkeypatch.setattr(runner, "extract_report_data", lambda _: ReportData())
+    monkeypatch.setattr(runner, "_report_figures", lambda ctx: None)
+    monkeypatch.setattr(
+        runner, "_pdf_report", lambda ctx: reports.append(("pdf", ctx.execution_variant.name)),
+    )
+    monkeypatch.setattr(
+        runner, "_html_report", lambda ctx: reports.append(("html", ctx.execution_variant.name)),
+    )
+
+    messages = []
+    with Logger.capture_messages(messages.append):
+        path = run_pipelines_to_output(
+            output_manager=OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.holo")),
+            pipelines=[velocity, report], holodoppler_h5=None, dopplerview_h5=None,
+            settings=UserSettings(values={}),
+        )
+
+    label = "pdf_report [frequency_bands]"
+    reason = "PDF and HTML reports are only available for Doppler Moments."
+    assert [message for message in messages if message.startswith(f"[SKIPPED] {label}")] == [
+        f"[SKIPPED] {label}: {reason}",
+    ]
+    assert reports == [("pdf", "doppler_moments"), ("html", "doppler_moments")]
+    with h5py.File(path) as output:
+        assert json.loads(output.attrs["pipeline_skips"]) == {label: reason}
+        assert label not in json.loads(output.attrs["stage_status"])
 
 
 def test_report_extracts_filtered_and_unfiltered_moments_data(tmp_path) -> None:

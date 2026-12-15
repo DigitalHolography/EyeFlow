@@ -20,7 +20,7 @@ from utils.logger import Logger
 from pipeline_engine.context import (
     PipelineContext, PipelineInputs, apply_pipeline_result, finish_pipeline, managed_invocation,
 )
-from pipeline_engine.execution.errors import format_pipeline_exception
+from pipeline_engine.execution.errors import PipelineSkipped, format_pipeline_exception
 from pipeline_engine.execution.protocol import InvocationOutcome, InvocationSettings
 from pipeline_engine.execution.suspension import StageWait, run_to_completion
 from pipeline_engine.planning.base import ExecutionVariant, PipelineDescriptor, ProcessResult
@@ -116,6 +116,9 @@ def _pipeline_steps(
                 # The next turn snapshots current state, including work accepted
                 # by other invocations while this one was parked.
                 yield waiting
+    except PipelineSkipped as exc:
+        ctx._cancel_artifacts()
+        outcome = InvocationOutcome(pipeline.name, status="skipped", reason=str(exc))
     except Exception as exc:
         ctx._cancel_artifacts()
         Logger.log_error(f"{pipeline.name}: {exc}")

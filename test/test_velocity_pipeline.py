@@ -171,6 +171,12 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
         ("Outer_bkg", has_moments, 2, "doppler_moments", "ProcessingMoments", 2000.0),
     )
     with h5py.File(output_path) as output:
+        for root in ("ProcessingMoments", "ProcessingBandRatio"):
+            if root in output:
+                attrs = output[root].attrs
+                assert attrs["vessel_size_correction"] == "disabled"
+                assert attrs["pixel_pitch_source"] == "Holodoppler HD_parameters.pixel_pitch"
+                assert attrs["pixel_pitch_m"] == pytest.approx(20e-6)
         for vessel, vessel_mask in (("Artery", artery), ("Vein", vein)):
             inner_keys = [key for key in output[f"/ImageFeatures/{vessel}"] if key.startswith("Inner_bkg")]
             assert inner_keys == (["Inner_bkg"] if has_bands and not invalid_bands else [])
@@ -377,6 +383,7 @@ def test_band_ratio_publishes_signed_rms_velocity_products(
             "band_limited_harmonics": 3,
             "pixel_pitch_source": pitch_source,
             "velocity_conversion_mode": mode,
+            "bvr_vessel_size_correction": True,
         }),
     )
     schema = EyeFlowOutputPaths.active()
@@ -391,10 +398,14 @@ def test_band_ratio_publishes_signed_rms_velocity_products(
         used_pitch = output["ImageFeatures/PixelPitchImage_m"]
         expected_pitch = 1.921e-3 / 9 if pitch_source == "optic_disc" else 20e-6
         assert used_pitch[()] == pytest.approx(expected_pitch)
+        workflow_attrs = output[band_root].attrs
+        assert workflow_attrs["pixel_pitch_source"] == used_pitch.attrs["source"]
+        assert workflow_attrs["pixel_pitch_m"] == used_pitch[()]
+        assert workflow_attrs["vessel_size_correction"] == "sqrt_diameter_over_0.08_mm"
         assert "Meta/PixelPitch_m" not in output
         assert "Segmentation" not in output
-        assert output[band_root].attrs["velocity_conversion_mode"] == mode
-        assert output[band_root].attrs["velocity_conversion_coefficient"] == coefficient
+        assert workflow_attrs["velocity_conversion_mode"] == mode
+        assert workflow_attrs["velocity_conversion_coefficient"] == coefficient
         boundaries = output[processing_path(
             schema.cardiac_cycle.systolic_peak_frame_indices, band_root,
         )][:]

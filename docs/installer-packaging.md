@@ -11,12 +11,14 @@ The release workflow uses the same entry point; see
 
 ## Running the installed CLI
 
-The installed executable opens the GUI without arguments and accepts CLI
-arguments in an existing terminal:
+Setup requires administrator privileges and defaults to
+`%ProgramFiles%\EyeFlow\<version>` for all users. The installed executable
+opens the GUI without arguments and accepts CLI arguments in an existing
+terminal.
 
 ```powershell
-& 'C:\path\to\EyeFlow <version>.exe' --help
-& 'C:\path\to\EyeFlow <version>.exe' --data 'D:\Data\sample.holo' --output 'D:\Results'
+& "$env:ProgramFiles\EyeFlow\1.27.2\EyeFlow 1.27.2.exe" --help
+& "$env:ProgramFiles\EyeFlow\1.27.2\EyeFlow 1.27.2.exe" --data 'D:\Data\sample.holo' --output 'D:\Results'
 $LASTEXITCODE
 ```
 

@@ -8,7 +8,11 @@ from input_output.readers.nodes import is_dataset
 import numpy as np
 
 from ..schema.base import normalize_h5_path
-from ..schema.provenance import processing_summary_keys, read_dataset_attrs
+from ..schema.provenance import (
+    PROCESSING_GROUP_ONLY_KEYS,
+    processing_summary_keys,
+    read_dataset_attrs,
+)
 from .h5 import set_attr_safe, write_value_dataset
 
 _MISSING = object()
@@ -115,7 +119,9 @@ class PipelineH5Output:
         if self._write_guard is not None:
             self._write_guard()
         if key == "pipeline" or (
-            self.processing_root and key not in processing_summary_keys(self.processing_root)
+            self.processing_root
+            and key not in PROCESSING_GROUP_ONLY_KEYS
+            and key not in processing_summary_keys(self.processing_root)
         ):
             return
         target = self.file.require_group(self.processing_root) if self.processing_root else self.file

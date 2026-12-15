@@ -30,6 +30,7 @@ from plotting.units import display_unit
 from input_output.writers.article import save_article_figure_pair
 from input_output.writers.h5_storage import profile_h5_options
 from input_output.schema.output_payload import payload_array as _metric_data
+from input_output.schema.provenance import vessel_size_correction_label
 from pipeline_engine.planning.base import DatasetValue
 from pipelines.profile_outputs import profile_dataset
 
@@ -169,7 +170,7 @@ def _gradient_edge_dataset(
             **source_attrs,
             "diameter_model": "gradient_edge_separation_times_profile_pixel_size",
             "cross_section_model": "circular_pi_diameter_squared_over_4",
-            "vessel_size_correction": "sqrt_diameter_over_0.08_mm" if vessel_size_correction else "disabled",
+            "vessel_size_correction": vessel_size_correction_label(vessel_size_correction),
             "velocity_reduction": "mean_over_finite_transverse_profile_samples",
             "profile_pixel_size_mm": np.float32(profile_pixel_size_mm),
             "edge_temporal_reduction": (
@@ -230,7 +231,7 @@ def pack_mask_derived_outputs(
                 "diameter_model": "masked_pixel_count_over_radial_width",
                 "diameter_model_assumption": "locally_radial_vessel",
                 "cross_section_model": "circular_pi_diameter_squared_over_4",
-                "vessel_size_correction": "sqrt_diameter_over_0.08_mm" if vessel_size_correction else "disabled",
+                "vessel_size_correction": vessel_size_correction_label(vessel_size_correction),
                 "annulus_geometry": "native_pixel_center_section_mask",
                 "annulus_edge_handling": "outer_radius_clipped_to_configured_limit",
                 "native_pixel_size_mm": np.float32(pixel_size_mm),

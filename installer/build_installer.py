@@ -60,12 +60,10 @@ def resolve_inno(explicit: str | None = None):
     raise FileNotFoundError("Install Inno Setup 6 or pass -InnoSetupCompiler to build_installer.ps1")
 
 
-def write_inno_script(repo: Path, build: Path, bundle: Path, output: Path, name: str, version: str):
+def write_inno_script(repo: Path, build: Path, bundle: Path, output: Path, name: str, version: str) -> Path:
     version_dir = re.sub(r'[<>:"/\\|?*]+', "-", version).rstrip(" .")
     if not version_dir:
         raise ValueError("Version cannot be converted to an installer directory name")
-    if not version_dir.lower().startswith("v"):
-        version_dir = "v" + version_dir
     version_info = ""
     if re.fullmatch(r"\d+(\.\d+){0,3}", version):
         parts = version.split(".")

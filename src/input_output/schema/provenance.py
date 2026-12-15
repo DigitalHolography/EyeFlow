@@ -13,6 +13,9 @@ PROCESSING_SUMMARY_KEYS = frozenset({
     "velocity_inpainting_working_peak",
     "velocity_conversion_mode", "velocity_conversion_coefficient", "velocity_conversion_formula",
 })
+PROCESSING_GROUP_ONLY_KEYS = frozenset({
+    "pixel_pitch_m", "pixel_pitch_source", "vessel_size_correction",
+})
 _WORKFLOW_SUMMARY_KEYS = {
     "ProcessingMoments": frozenset({"moment0_source_path", "moment2_source_path"}),
     "ProcessingBandRatio": frozenset({
@@ -24,6 +27,11 @@ _WORKFLOW_SUMMARY_KEYS = {
 def processing_summary_keys(root: str) -> frozenset[str]:
     """Include the sources and parameters specific to each workflow."""
     return PROCESSING_SUMMARY_KEYS | _WORKFLOW_SUMMARY_KEYS.get(root.strip("/"), frozenset())
+
+
+def vessel_size_correction_label(enabled: bool) -> str:
+    """Return the serialized blood-volume-rate vessel-size correction method."""
+    return "sqrt_diameter_over_0.08_mm" if enabled else "disabled"
 
 
 def inherited_provenance(h5obj: h5py.Group | h5py.Dataset) -> dict[str, object]:

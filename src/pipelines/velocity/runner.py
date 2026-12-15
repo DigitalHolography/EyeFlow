@@ -20,6 +20,7 @@ from input_output.schema.eyeflow_output import (
     VELOCITY_WORKFLOW_ROOTS,
     processing_path,
 )
+from input_output.schema.provenance import vessel_size_correction_label
 from input_output.writers.h5_output import PipelineH5Output
 from pipeline_engine import ExecutionVariant, PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipeline_engine.stage_graph import InputAccess, InputUse
@@ -117,7 +118,7 @@ def _cardiac_timing(ctx):
     ctx.dag.handoff("cardiac_timing", (analysis, vessel, dt_seconds))
 
 
-def _cycles(ctx):
+def _cycles(ctx: PipelineContext) -> None:
     sources, _, _ = ctx.dag.require("inputs")
     estimates, initial_failures = ctx.dag.require("estimates")
     cycle_analysis, cycle_source, dt_seconds = ctx.dag.require("cardiac_timing")
@@ -125,6 +126,7 @@ def _cycles(ctx):
         method: error for method, error in initial_failures.items()
         if method in ctx.velocity_workflows
     }
+    correction_label = vessel_size_correction_label(ctx.settings.bvr_vessel_size_correction)
     variants = []
     for method in ctx.velocity_workflows:
         velocity_data = estimates.get(method)
@@ -154,6 +156,17 @@ def _cycles(ctx):
                     result.continuous(cycle_source), dt_seconds, result.cycle_boundary_indexes.size,
                 )
                 result = replace(result, cardiac_cycle=replace(cycle_analysis, spectral=spectral))
+            workflow_attrs = {**provenance, "vessel_size_correction": correction_label}
+            try:
+                pixel_pitch_m = source.pixel_pitch.isotropic_m
+            except ValueError:
+                # Velocity can be estimated without a scalar retinal pixel pitch.
+                pass
+            else:
+                workflow_attrs.update(
+                    pixel_pitch_source=source.pixel_pitch.source,
+                    pixel_pitch_m=np.float32(pixel_pitch_m),
+                )
             root = VELOCITY_WORKFLOW_ROOTS[method]
             variants.append(
                 ExecutionVariant(
@@ -161,7 +174,7 @@ def _cycles(ctx):
                     state={VELOCITY_STATE: result, "velocity_source": InvocationResource(source)},
                     output_namespace=root,
                     artifact_namespace=VELOCITY_WORKFLOW_FOLDERS[method],
-                    provenance=provenance,
+                    provenance=workflow_attrs,
                     artifact_suffix=VELOCITY_WORKFLOW_FOLDERS[method],
                 )
             )

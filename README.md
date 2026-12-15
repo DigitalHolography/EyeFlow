@@ -40,7 +40,7 @@ For the Windows installer, invoke the installed executable directly (use your
 installed version):
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\eyeflow-python\v1.24.0\EyeFlow 1.24.0.exe" `
+& "$env:ProgramFiles\EyeFlow\1.27.2\EyeFlow 1.27.2.exe" `
   --data "D:\Data\sample.holo" --output "D:\Results"
 ```
 

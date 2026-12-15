@@ -254,7 +254,13 @@ BVR uses the effective pitch in `/ImageFeatures/PixelPitchImage_m` for vessel
 dimensions. By default, `bvr_vessel_size_correction` is false and all BVR
 methods compute `Q = v * pi * diameter_mm^2 / 4` in mm³/s. Setting it to true
 divides the velocity by `sqrt(diameter_mm / 0.08)` before computing flow.
+The fixed 0.08 mm reference was chosen as a provisional median vessel diameter.
 Total masked-edge BVR aggregates the selected model's values.
+
+Each published velocity workflow group records the BVR correction setting in
+`vessel_size_correction` as `disabled` or `sqrt_diameter_over_0.08_mm`.
+When a scalar image pitch is available, `pixel_pitch_source` identifies the
+resolved calibration source and `pixel_pitch_m` stores its value in metres.
 
 ## Output and serialization
 

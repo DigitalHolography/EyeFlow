@@ -697,6 +697,8 @@ class RunServiceTests(unittest.TestCase):
             result = execute_run(spec)
 
             self.assertTrue(result.succeeded)
+            output_dir = spec.requests[0].output_manager.layout.ef_dir
+            self.assertEqual([], list(output_dir.rglob("*version.txt")))
             with h5py.File(result.outputs[0], "r") as output_h5:
                 self.assertEqual(["sample"], list(output_h5.attrs["pipeline_targets"]))
                 self.assertEqual({}, json.loads(output_h5.attrs["pipeline_options"]))
