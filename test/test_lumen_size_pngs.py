@@ -56,6 +56,8 @@ class LumenSizePngTests(unittest.TestCase):
         savefig = Figure.savefig
 
         def capture(fig, *args, **kwargs):
+            if kwargs.get("format") == "eps":
+                return savefig(fig, *args, **kwargs)
             ax = fig.axes[0]
             snapshots.append(
                 (
@@ -128,6 +130,8 @@ class LumenSizePngTests(unittest.TestCase):
             for path in paths:
                 self.assertEqual("lumen_size", path.parent.name)
                 self.assertEqual("png", path.parent.parent.name)
+                eps_dir = output.layout.ef_dir / "eps" / "lumen_size"
+                self.assertTrue((eps_dir / path.with_suffix(".eps").name).is_file())
                 with Image.open(path) as image:
                     self.assertEqual("PNG", image.format)
                     self.assertGreater(image.width, 500)

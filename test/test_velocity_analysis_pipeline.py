@@ -146,7 +146,7 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
     images = {}
 
     def record_overlay(writer, fig, suffix, **kwargs):
-        background, overlay = fig.axes[0].images
+        background, overlay = fig.axes[0].images[:2]
         images[suffix] = np.array(background.get_array())
         if suffix.startswith("artery"):
             np.testing.assert_array_equal(overlay.get_array()[..., 3] > 0, vessel_mask)
@@ -170,7 +170,7 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
     monkeypatch.setattr(export.FigureArtifactWriter, "save_figure_pair", record_overlay)
     monkeypatch.setattr(frequency_maps, "_heatmap_with_colorbar", lambda *a, **kw: [])
     monkeypatch.setattr(flow_maps, "_image_map", lambda *a, **kw: tmp_path / "flow.png")
-    monkeypatch.setattr(flow_maps, "_colorbar", lambda *a, **kw: tmp_path / "colorbar.png")
+    monkeypatch.setattr(flow_maps, "_colorbar", lambda *a, **kw: [tmp_path / "colorbar.png"])
     monkeypatch.setattr(flow_maps, "_histogram_plot", lambda *a: [])
     monkeypatch.setattr(flow_maps, "_combined_plot", lambda *a: tmp_path / "combined.png")
 
@@ -248,7 +248,7 @@ def test_standalone_and_combined_histograms_use_the_same_workflow_samples(tmp_pa
     writer.save_figure.side_effect = capture
     writer.save_figure_pair.side_effect = lambda *a, **kw: [capture(*a, **kw)]
     monkeypatch.setattr(flow_maps, "_image_map", lambda *a, **kw: tmp_path / "map.png")
-    monkeypatch.setattr(flow_maps, "_colorbar", lambda *a, **kw: tmp_path / "bar.png")
+    monkeypatch.setattr(flow_maps, "_colorbar", lambda *a, **kw: [tmp_path / "bar.png"])
     flow_maps._export_flow_maps(writer, ctx)
 
     artery_image, = images["histogramVelocityartery.png"]
@@ -264,14 +264,9 @@ def test_standalone_and_combined_histograms_use_the_same_workflow_samples(tmp_pa
     ):
         np.testing.assert_array_equal(counts, combined_counts)
         assert extent == combined_extent
-    if method == "frequency_bands":
-        np.testing.assert_array_equal(artery_image[0].sum(axis=0), [1, 1])
-        assert artery_image[1][2:] == [0, 2]
-        assert not vein_image[0].any()
-    else:
-        np.testing.assert_array_equal(artery_image[0].sum(axis=0), [2, 2])
-        np.testing.assert_array_equal(vein_image[0].sum(axis=0), [2, 2])
-        assert artery_image[1][2:] == [0, 60]
+    np.testing.assert_array_equal(artery_image[0].sum(axis=0), [2, 2])
+    np.testing.assert_array_equal(vein_image[0].sum(axis=0), [2, 2])
+    assert artery_image[1][2:] == [0, 60]
 
 
 @pytest.mark.parametrize("scheduled", [False, True])

@@ -3,12 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import numpy as np
-
-if TYPE_CHECKING:
-    from pipelines.topology_core.outputs import VesselNeighborhoods
 
 
 FREQUENCY_DISPLAY_SCALE = np.float32(1.0 / 1000.0)
@@ -30,14 +26,6 @@ def display_frequency(values) -> np.ndarray:
 
 def display_velocity(values) -> np.ndarray:
     return np.asarray(values, dtype=np.float32) * VELOCITY_DISPLAY_SCALE
-
-
-def vessel_histogram_masks(
-    artery_mask: np.ndarray, vein_mask: np.ndarray, *, exclude: VesselNeighborhoods | None,
-) -> tuple[np.ndarray, np.ndarray]:
-    if exclude is None:
-        return artery_mask, vein_mask
-    return artery_mask & ~exclude.artery_inner, vein_mask & ~exclude.vein_inner
 
 
 def velocity_range(video: np.ndarray, mask: np.ndarray) -> tuple[float, float] | None:

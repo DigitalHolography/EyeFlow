@@ -257,7 +257,6 @@ def _pulse_figures(ctx, *, pngs=True, gifs=False):
         with _optional_artifact_export("velocity flow GIF"), _logged_stage("velocity flow GIF export"):
             export_velocity_flow_gifs(
                 ctx.output, analysis, moment0ff_average=background,
-                vessel_neighborhoods=neighborhoods,
             )
 
 

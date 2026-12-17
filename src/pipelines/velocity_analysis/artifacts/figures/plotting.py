@@ -95,16 +95,13 @@ def _heatmap_with_colorbar(
     *,
     cmap: str,
     label: str,
-    colorbar_pair: bool = False,
 ) -> list[Path]:
     values = _finite_image(image)
     image_path = writer.save_image(values, image_suffix)
     colorbar = _horizontal_colorbar(
         cmap=cmap, vmin=float(np.nanmin(values)), vmax=float(np.nanmax(values)), label=label,
     )
-    if colorbar_pair:
-        return [image_path, *writer.save_figure_pair(colorbar, colorbar_suffix, dpi=150)]
-    return [image_path, writer.save_figure(colorbar, colorbar_suffix, dpi=150)]
+    return [image_path, *writer.save_figure_pair(colorbar, colorbar_suffix, dpi=150)]
 
 def _image_map(
     writer: FigureWriter,
@@ -166,7 +163,6 @@ def _mask_background_map(
         green[..., 1] = 255
         green[..., 3] = np.where(neighborhood, 255, 0)
         ax.imshow(green, interpolation="nearest")
-        return [writer.save_figure(fig, suffix, dpi=180, bbox_inches=bbox)]
     return writer.save_figure_pair(fig, suffix, dpi=180, bbox_inches=bbox)
 
 def _velocity_gradient_values(
@@ -193,9 +189,9 @@ def _colorbar(
     vmin: float,
     vmax: float,
     label: str,
-) -> Path:
+) -> list[Path]:
     fig = _horizontal_colorbar(cmap=cmap, vmin=vmin, vmax=vmax, label=label)
-    return writer.save_figure(fig, suffix, dpi=150)
+    return writer.save_figure_pair(fig, suffix, dpi=150)
 
 
 def _horizontal_colorbar(*, cmap, vmin: float, vmax: float, label: str):

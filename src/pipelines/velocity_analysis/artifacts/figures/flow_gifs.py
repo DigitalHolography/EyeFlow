@@ -17,11 +17,10 @@ from plotting.units import display_unit
 
 from .flow_maps import _flow_map_renderer
 from .signal_inputs import (
-    HistogramData, display_velocity, histogram_matrix, velocity_range, vessel_histogram_masks,
+    HistogramData, display_velocity, histogram_matrix,
 )
 
 if TYPE_CHECKING:
-    from pipelines.topology_core.outputs import VesselNeighborhoods
 
     from ...models import VelocityAnalysis
 
@@ -39,7 +38,6 @@ _SUFFIXES = (
 
 def export_velocity_flow_gifs(
     output, analysis: VelocityAnalysis, *, moment0ff_average: np.ndarray | None,
-    vessel_neighborhoods: VesselNeighborhoods | None = None,
 ) -> list[Path]:
     """Export four looping GIFs with the same sampled frames and playback delays."""
     maps = analysis.velocity.maps
@@ -58,15 +56,9 @@ def export_velocity_flow_gifs(
     semantics = resolve_velocity_semantics(analysis.velocity)
     artery_section = vessels.artery & maps.section_mask
     vein_section = vessels.vein & maps.section_mask
-    exclude = vessel_neighborhoods if semantics.method == "frequency_bands" else None
-    artery_mask, vein_mask = vessel_histogram_masks(artery_section, vein_section, exclude=exclude)
-    artery = histogram_matrix(frames, artery_mask)
-    vein = histogram_matrix(frames, vein_mask)
+    artery = histogram_matrix(frames, artery_section)
+    vein = histogram_matrix(frames, vein_section)
     map_scale = max(artery.velocity_abs_max, vein.velocity_abs_max) or 1.0
-    if exclude is not None:
-        # Keep the map's color scale tied to the full vessel sections.
-        vmin, vmax = velocity_range(frames, artery_section | vein_section) or (0.0, 0.0)
-        map_scale = max(abs(vmin), abs(vmax)) or 1.0
     render_map = _flow_map_renderer(
         vessels.artery, vessels.vein,
         maps.background_average if moment0ff_average is None else moment0ff_average,

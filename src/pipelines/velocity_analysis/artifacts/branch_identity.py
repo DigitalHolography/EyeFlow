@@ -37,10 +37,7 @@ def export_branch_identity_stage_pngs(
         )
     for name, image in stage_images:
         suffix = f"branch_identity/{prefix}_{name}.png"
-        if name == "13_substack_boxes_on_labels_with_rings":
-            paths.extend(str(path) for path in writer.save_image_pair(image, suffix))
-        else:
-            paths.append(str(output.write_png(image, suffix)))
+        paths.extend(str(path) for path in writer.save_image_pair(image, suffix))
     return paths
 
 

@@ -187,10 +187,9 @@ publish velocity products. The two velocity estimators use different inputs:
   `band_ratio_frequency_scale_hz` calibration. Zero LF maps to zero; finite
   negative inputs are clamped only in the estimator.
 
-Both use Telea to fill a mask derived from the vessel support and convert
-the signed RMS difference to **physical velocity in mm/s**. The Doppler
-moments workflow dilates the vessel support, and BandRatio erodes it. Both
-use a 2-pixel disk by default. Provenance records the mask operation and
+Both dilate the vessel support with a 2-pixel disk by default, fill the
+resulting region with Telea, and convert the signed RMS difference to
+**physical velocity in mm/s**. Provenance records the mask operation and
 radius. Unfilled finite pixels retain their measured frequency. Vessel
 averages use the original measurement masks, so unfilled finite vessel
 pixels contribute zero to the corrected signal.
@@ -200,12 +199,13 @@ The JSON setting `velocity_conversion_mode` defaults to `"default"` with
 `C = 8`. The `"experimental"` mode uses `C = 2 / NA`. Velocity provenance
 records the selected mode and the coefficient used.
 
-The shared `/ImageFeatures/Artery` and `/ImageFeatures/Vein` groups each store
-one `Inner_bkg` from BandRatio and one `Outer_bkg` from Doppler moments.
-These maps are available whenever the corresponding inputs yield a reconstruction.
-Each is a losslessly compressed float32 image in lower-left `(x, y)` order,
-with time-averaged reconstructed RMS frequency in Hz inside the corresponding
-vessel's footprint and NaN elsewhere.
+The shared `/ImageFeatures/Artery` and `/ImageFeatures/Vein` groups store
+Doppler moments' `Outer_bkg` when the inputs yield a reconstruction. A
+successful selected BandRatio workflow writes `Outer_bkg` in both vessel
+groups under `/ProcessingBandRatio/ImageFeatures`. Each map is a losslessly
+compressed float32 image in lower-left `(x, y)` order. It contains
+time-averaged reconstructed RMS frequency in Hz within the dilated vessel
+footprint, clipped to the reconstruction mask, and NaN elsewhere.
 
 BandRatio scales each frame's unmasked background peak to 1000 for Telea,
 then restores Hz before checking the fill and computing velocity. This limits
@@ -224,15 +224,18 @@ shows the same average in the filled region, where it has finite values.
 The full-field RMS frequency map `<stem>_f_map_<workflow>.png` has a grayscale
 colorbar in kHz saved as `<stem>_f_map_colorbar_<workflow>` in PNG and EPS.
 For each vessel, BandRatio writes
-`<stem>_seg_map_bkg_inner_neighborhood_bandratio_<vessel>.png` and Doppler
+`<stem>_seg_map_bkg_outer_neighborhood_bandratio_<vessel>.png` and Doppler
 moments writes `<stem>_seg_map_bkg_outer_neighborhood_moments_<vessel>.png`.
-The overlays are saved in `png/bandratio/` and mark the neighborhood in pure
-green. The vessel background maps and overlays fill the image frame without
+Each workflow saves its overlays in its own folder (`png/bandratio/` or
+`png/moments/`) and marks the outer neighborhood in pure green.
+The vessel background maps and overlays fill the image frame without
 white padding.
-The BandRatio velocity histograms exclude each vessel's inner neighborhood
-from its analysis section for the standalone and combined figures, including
-GIFs. Sections with no remaining finite samples show empty histograms.
-Each workflow exports horizontal PNG and EPS colorbars for the artery and vein
+Both workflows use the full vessel area within the analysis section for
+standalone and combined velocity histograms, including GIFs.
+Sections with no remaining finite samples show empty histograms.
+Each workflow exports horizontal PNG and EPS velocity colorbars named
+`<stem>_colorbar_v_Artery_<workflow>` and `<stem>_colorbar_v_Vein_<workflow>`.
+It also exports horizontal PNG and EPS colorbars for the artery and vein
 heatmaps as `<stem>_histogramVelocity{vessel}_colorbar_<workflow>`. A value of
 1 marks that vessel's largest bin count across the recording, and 0 marks an
 empty bin. The standalone and combined heatmaps use the same scale.
@@ -278,8 +281,11 @@ with `<stem>_`; the shared naming helper applies this once. Type directories
 (`png`, `gif`, `eps`, `avi`, `mp4`, `pdf`, `html`) are created when used. Reports and figures
 are selected by their producing pipelines; use their code for current page
 layout and artifact lists.
+Every run image under `png/` has a matching file under `eps/` with the same
+relative path and basename. Figure pairs share one layout and crop. Raster
+images such as masks retain their native pixel grid in EPS.
 Workflow-specific PNG, EPS, and GIF filenames include `_moments` or
-`_bandratio` before the extension. Neighborhood overlay PNGs append the
+`_bandratio` before the extension. Neighborhood overlays append the
 vessel name after the workflow.
 
 The `temporal_aggregations` pipeline is enabled by default and writes three

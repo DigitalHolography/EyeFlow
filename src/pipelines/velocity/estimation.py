@@ -17,7 +17,6 @@ from calculations.topology import annulus_mask
 from calculations.topology.morphology import (
     DEFAULT_BACKGROUND_MASK_RADIUS_PX,
     dilate_background_mask,
-    erode_background_mask,
 )
 from input_output.schema import HD_BAND_HF_PATH, HD_BAND_LF_PATH, ImageMaps
 from runtime_limits import cap_parallel_jobs
@@ -517,12 +516,8 @@ def _prepare_frequency_bands_workflow(
     background_exclusion_mask: np.ndarray,
     radius: int,
 ) -> _PreparedVelocityWorkflow:
-    mask = erode_background_mask(background_exclusion_mask, radius)
-    if np.any(background_exclusion_mask) and not np.any(mask):
-        Logger.log_warning(
-            f"BandRatio background erosion at radius {radius} px left no pixels to inpaint."
-        )
-    _log_telea_mask(mask, mask_geometry=f"{radius} px erosion")
+    mask = dilate_background_mask(background_exclusion_mask, radius)
+    _log_telea_mask(mask, mask_geometry=f"{radius} px dilation")
     return _PreparedVelocityWorkflow(
         reconstruction_mask=mask,
         reconstruct_background=partial(
@@ -530,7 +525,7 @@ def _prepare_frequency_bands_workflow(
         ),
         remove_background=_signed_rms_difference,
         correction_provenance={
-            **_telea_provenance(operation="erosion", radius=radius),
+            **_telea_provenance(operation="dilation", radius=radius),
             "velocity_inpainting_working_peak": _BAND_TELEA_WORKING_PEAK,
         },
     )

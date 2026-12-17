@@ -65,11 +65,8 @@ def test_velocity_flow_gifs_use_matching_frames_and_timing(tmp_path, inline_outp
     )
 
     section = annulus_mask(artery.shape, (20, 20), 0.10, 0.35)
-    artery_core, vein_core = np.zeros_like(artery), np.zeros_like(vein)
-    artery_core[20, 28:31] = True
-    vein_core[20, 9:12] = True
     assert sorted(mask.tobytes() for mask in histogram_masks) == sorted(mask.tobytes() for mask in (
-        artery & section, vein & section, artery_core & section, vein_core & section,
+        artery & section, vein & section, artery & section, vein & section,
     ))
 
     for workflow in ("moments", "bandratio"):
