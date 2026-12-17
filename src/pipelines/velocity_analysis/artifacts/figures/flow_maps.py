@@ -62,7 +62,7 @@ def _export_flow_maps(writer: FigureWriter, ctx: PulseFigureContext) -> list[Pat
             colorbar=True,
             label=ctx.velocity_colorbar_label,
         ),
-        _colorbar(
+        *_colorbar(
             writer,
             "colorbar_v_Artery.png",
             cmap=_matlab_vessel_colormap("artery"),
@@ -70,7 +70,7 @@ def _export_flow_maps(writer: FigureWriter, ctx: PulseFigureContext) -> list[Pat
             vmax=vmax,
             label=ctx.velocity_colorbar_label,
         ),
-        _colorbar(
+        *_colorbar(
             writer,
             "colorbar_v_Vein.png",
             cmap=_matlab_vessel_colormap("vein"),

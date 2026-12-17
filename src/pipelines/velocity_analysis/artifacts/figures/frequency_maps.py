@@ -98,13 +98,11 @@ def _export_frequency_maps(
             "f_map_colorbar.png",
             cmap="gray",
             label="RMS frequency (kHz)",
-            colorbar_pair=True,
         )
     )
     background = f_avg if ctx.moment0ff_average is None else ctx.moment0ff_average
     masks = ctx.vessel_neighborhoods
     method = ctx.velocity_semantics.method
-    side = "inner" if method == "frequency_bands" else "outer"
     for vessel, mask, color in (
         ("artery", ctx.artery_mask, "red"),
         ("vein", ctx.vein_mask, "blue"),
@@ -122,12 +120,12 @@ def _export_frequency_maps(
         if masks is not None:
             workflow = VELOCITY_WORKFLOW_FOLDERS[method]
             manager = writer.output.manager.for_artifact_namespace(
-                VELOCITY_WORKFLOW_FOLDERS["frequency_bands"], suffix=f"{workflow}_{vessel}",
+                workflow, suffix=f"{workflow}_{vessel}",
             )
             paths.extend(_mask_background_map(
                 FigureWriter(manager, writer.stem), background, mask,
-                f"seg_map_bkg_{side}_neighborhood.png",
+                "seg_map_bkg_outer_neighborhood.png",
                 color=color, cmap=cmap, values=velocity_values, borderless=True,
-                neighborhood=getattr(masks, f"{vessel}_{side}"),
+                neighborhood=getattr(masks, f"{vessel}_outer"),
             ))
     return paths

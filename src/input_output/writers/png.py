@@ -9,7 +9,7 @@ from .artifact_names import (
     acquisition_stem, labeled_artifact_path, prefixed_artifact_path,
     writer_artifact_path,
 )
-from .deferred import defer_write, save_figure_file
+from .deferred import defer_write
 
 REPORT_IMAGES_STATE = "report_image_paths"
 ReportImagePaths = dict[tuple[str, str], Path]
@@ -46,10 +46,9 @@ class FigureArtifactWriter:
         bbox_inches="tight",
         subfolder: str | None = None,
     ) -> Path:
-        return write_png_figure(
-            self.path(suffix, subfolder=subfolder), fig,
-            dpi=dpi, bbox_inches=bbox_inches, close=True,
-        )
+        return self.save_figure_pair(
+            fig, suffix, dpi=dpi, bbox_inches=bbox_inches, subfolder=subfolder,
+        )[0]
 
     def save_figure_pair(
         self,
@@ -62,95 +61,54 @@ class FigureArtifactWriter:
     ) -> list[Path]:
         """Save one figure as PNG and EPS with the diagnostic crop policy."""
 
-        from .eps import EpsArtifactWriter
+        from .article import save_article_figure_pair
 
         name = Path(subfolder) / suffix if subfolder else Path(suffix)
-        png_path = self.path(str(name.with_suffix(".png")))
-        eps_path = EpsArtifactWriter(self.output, self.stem).path(
-            str(name.with_suffix(".eps"))
+        return save_article_figure_pair(
+            self.output, fig, name, stem=self.stem, dpi=dpi, bbox_inches=bbox_inches,
         )
-        paths = [png_path, eps_path]
-        missing = [path for path in paths if not path.exists()]
-        try:
-            if missing and not defer_write(
-                "figure_pair", fig, missing, dpi=dpi, bbox_inches=bbox_inches,
-            ):
-                render_figure_pair(
-                    fig, missing, dpi=dpi, bbox_inches=bbox_inches,
-                )
-            return paths
-        finally:
-            _close_figure(fig)
 
-    def save_image_pair(
-        self,
-        image,
-        suffix: str,
-        *,
-        dpi: int = 150,
-    ) -> list[Path]:
-        """Save a raster source as PNG plus an EPS image in matching folders."""
-
-        from matplotlib.backends.backend_agg import FigureCanvasAgg
-        from matplotlib.figure import Figure
-
-        from .eps import EpsArtifactWriter, write_eps_file
-
-        png_path = self.path(suffix)
-        eps_suffix = str(Path(suffix).with_suffix(".eps"))
-        eps_path = EpsArtifactWriter(self.output, self.stem).path(eps_suffix)
-        array = np.asarray(image)
-        if not png_path.exists():
-            write_png_file(png_path, array)
-        if not eps_path.exists():
-            height, width = array.shape[:2]
-            fig = Figure(
-                figsize=(max(width, 1) / dpi, max(height, 1) / dpi),
-                dpi=dpi,
-            )
-            FigureCanvasAgg(fig)
-            ax = fig.add_axes((0, 0, 1, 1))
-            ax.imshow(array, aspect="auto")
-            ax.set_axis_off()
-            ax.set_xlim(-0.5, width - 0.5)
-            ax.set_ylim(height - 0.5, -0.5)
-            write_eps_file(eps_path, fig, dpi=dpi, close=True)
-        return [png_path, eps_path]
+    def save_image_pair(self, image: np.ndarray, suffix: str) -> list[Path]:
+        """Save the same pixels in matching PNG and EPS folders."""
+        filename = labeled_artifact_path(suffix, self.acquisition_stem, self.stem)
+        return save_raster_pair(self.output, image, filename)
 
 
-def write_png_figure(
-    path: str | Path, fig, *, dpi: int = 150,
-    bbox_inches="tight", close: bool = False,
-) -> Path:
-    """Save a figure to an explicit PNG path and optionally close it."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        save_figure_file(target, fig, dpi=dpi, bbox_inches=bbox_inches)
-    finally:
-        if close:
-            _close_figure(fig)
-    return target
+def save_raster_pair(output, image: np.ndarray, filename: str | Path) -> list[Path]:
+    from input_output.output_manager import OutputType
 
-
-def render_figure_pair(fig, paths, **kwargs) -> None:
-    """Render any missing PNG/EPS diagnostic formats from one figure."""
-
-    for path in paths:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        format_name = target.suffix.lower().lstrip(".")
-        if format_name not in {"png", "eps"}:
-            raise ValueError(f"Unsupported figure format: {target}")
-        fig.savefig(target, format=format_name, **kwargs)
+    paths = [
+        output.path_for(OutputType.PNG, str(filename)),
+        output.path_for(OutputType.EPS, str(Path(filename).with_suffix(".eps"))),
+    ]
+    if not defer_write("array", np.asarray(image), paths):
+        render_raster_images(paths, image)
+    return paths
 
 
 def write_png_file(path: str | Path, image, *, stem: str | None = None) -> Path:
     target = prefixed_artifact_path(path, stem) if stem is not None else Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     if not defer_write("array", np.asarray(image), [target]):
-        imsave(target, _uint8_image(image), check_contrast=False)
+        render_raster_images([target], image)
     return target
+
+
+def render_raster_images(paths: list[Path], image: np.ndarray) -> None:
+    """Normalize once and embed native-resolution pixels without a colormap."""
+    from PIL import Image
+
+    pixels = _uint8_image(image)
+    for target in paths:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.suffix.lower() == ".eps":
+            raster = Image.fromarray(pixels)
+            if "A" in raster.getbands():
+                background = Image.new("RGB", raster.size, "white")
+                background.paste(raster, mask=raster.getchannel("A"))
+                raster = background
+            raster.save(target, format="EPS")
+        else:
+            imsave(target, pixels, check_contrast=False)
 
 
 def write_cv_png_file(path: str | Path, image) -> Path:

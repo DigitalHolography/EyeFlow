@@ -11,6 +11,7 @@ from unittest.mock import patch
 import h5py
 import numpy as np
 import pytest
+from scipy import ndimage as ndi
 
 from app_settings import UserSettings
 from input_output.schema import (
@@ -127,7 +128,7 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
     low[:, 3, 3] = 0.0
     low[:, 3, 4] = 1e-8
     low[:, 15, 0] = 0.0
-    low[:, 15, 1] = 1e-8
+    low[:, 15, 15] = 1e-8
     high = low.copy()
     high[:, [8, 11, 4], [10, 4, 11]] *= 4.0
 
@@ -150,8 +151,7 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
         sub_hz = estimate_retinal_velocity(**options)
     velocity = np.asarray(result.maps.velocity)
     reconstructed = result.maps.background_reconstruction_mask
-    expected_reconstruction = np.zeros_like(artery)
-    expected_reconstruction[[8, 11, 3], [10, 4, 3]] = True
+    expected_reconstruction = ndi.distance_transform_edt(~background_exclusion) <= 2
     np.testing.assert_array_equal(reconstructed, expected_reconstruction)
     np.testing.assert_array_equal(
         result.maps.frms_background_average[~reconstructed],
@@ -194,20 +194,21 @@ def test_frequency_band_estimator_converts_ratio_frequency_to_mm_per_second(monk
     assert result.provenance["band_lf_vessel_zero_sample_count"] == 0
     assert result.provenance["band_lf_vessel_near_zero_sample_count"] == 2
     assert result.provenance["band_lf_neighborhood_zero_sample_count"] == 2
-    assert result.provenance["band_lf_neighborhood_near_zero_sample_count"] == 4
+    assert result.provenance["band_lf_neighborhood_near_zero_sample_count"] == 2
     assert result.provenance["velocity_inpainting_method"] == "telea"
     assert result.provenance["velocity_inpainting_radius"] == 5
-    assert result.provenance["velocity_background_mask_operation"] == "erosion"
+    assert result.provenance["velocity_background_mask_operation"] == "dilation"
     assert result.provenance["velocity_background_mask_radius_px"] == 2
     assert "velocity_background_mask_dilation_radius_px" not in result.provenance
 
 
-def test_band_mask_erodes_vessel_support_at_image_edges() -> None:
+def test_band_mask_dilates_vessel_support_at_image_edges() -> None:
     low = np.ones((1, 16, 16), dtype=np.float32)
     high = low.copy()
     artery = np.zeros(low.shape[1:], dtype=bool)
     artery[:, 7:13] = True
     high[:, artery] = 4.0
+    high[:, 8, 5] = 3.0
     options = dict(
         image_maps=ImageMaps(moment0=low, moment2=high**2, band_lf=low, band_hf=high),
         artery_mask=artery,
@@ -217,14 +218,13 @@ def test_band_mask_erodes_vessel_support_at_image_edges() -> None:
     moments = estimate_retinal_velocity(**options, velocity_estimation_method="doppler_moments")
     bands = estimate_retinal_velocity(**options, velocity_estimation_method="frequency_bands")
 
-    expected_moments = np.zeros_like(artery)
-    expected_moments[:, 5:15] = True
-    expected_bands = np.zeros_like(artery)
-    expected_bands[2:-2, 9:11] = True
-    np.testing.assert_array_equal(moments.maps.background_reconstruction_mask, expected_moments)
-    np.testing.assert_array_equal(bands.maps.background_reconstruction_mask, expected_bands)
-    assert np.all(bands.maps.velocity[:, expected_bands] > 0)
-    np.testing.assert_array_equal(bands.maps.velocity[:, artery & ~expected_bands], 0.0)
+    expected = np.zeros_like(artery)
+    expected[:, 5:15] = True
+    np.testing.assert_array_equal(moments.maps.background_reconstruction_mask, expected)
+    np.testing.assert_array_equal(bands.maps.background_reconstruction_mask, expected)
+    assert np.all(bands.maps.velocity[:, artery] > 0)
+    assert bands.maps.velocity[0, 8, 5] > 0
+    np.testing.assert_array_equal(bands.maps.velocity[:, ~expected], 0.0)
 
 
 def test_band_only_workflow_correction_reaches_velocity_outputs() -> None:

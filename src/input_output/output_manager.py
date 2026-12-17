@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .artifact_ownership import register_artifact_path
 from .runs.layout import HoloRunLayout
-from .writers import open_h5, write_png_file
+from .writers import open_h5
+from .writers.png import save_raster_pair
 from .writers.artifact_names import prefixed_artifact_path, suffixed_artifact_path
 
 
@@ -82,7 +83,8 @@ class OutputManager:
         return open_h5(path, mode)
 
     def write_png(self, output, filename: str | None = None) -> Path:
-        return write_png_file(self.path_for(OutputType.PNG, filename), output)
+        """Export both formats and return the PNG path for existing consumers."""
+        return save_raster_pair(self, output, filename or "output.png")[0]
 
     def _filename_for(self, output_type: OutputType, filename: str | None) -> str:
         if not filename and output_type is OutputType.H5:

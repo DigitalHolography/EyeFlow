@@ -78,8 +78,9 @@ class VesselSegmentationOutputPaths:
     segment_mask_area: str
     lumen_diameter: str
     delta_radius: str
-    inner_background: str
+    # inner_background: str
     outer_background: str
+    bandratio_outer_background: str
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,7 @@ class EyeFlowOutputPaths:
 
 
 def _segmentation_paths(root: str) -> SegmentationOutputPaths:
+    bandratio_root = f"{VELOCITY_WORKFLOW_ROOTS['frequency_bands']}/{root}"
     return SegmentationOutputPaths(
         optic_disc=OpticDiscSegmentationOutputPaths(
             mask=f"{root}/OpticDisc/Mask/value",
@@ -226,8 +228,9 @@ def _segmentation_paths(root: str) -> SegmentationOutputPaths:
             segment_mask_area=f"{root}/Artery/SegmentMaskArea/value",
             lumen_diameter=f"{root}/Artery/LumenDiameter/value",
             delta_radius=f"{root}/Artery/DeltaRadius/value",
-            inner_background=f"{root}/Artery/Inner_bkg",
+            # inner_background=f"{root}/Artery/Inner_bkg",
             outer_background=f"{root}/Artery/Outer_bkg",
+            bandratio_outer_background=f"{bandratio_root}/Artery/Outer_bkg",
         ),
         vein=VesselSegmentationOutputPaths(
             mask=f"{root}/Vein/Mask/value",
@@ -237,8 +240,9 @@ def _segmentation_paths(root: str) -> SegmentationOutputPaths:
             segment_mask_area=f"{root}/Vein/SegmentMaskArea/value",
             lumen_diameter=f"{root}/Vein/LumenDiameter/value",
             delta_radius=f"{root}/Vein/DeltaRadius/value",
-            inner_background=f"{root}/Vein/Inner_bkg",
+            # inner_background=f"{root}/Vein/Inner_bkg",
             outer_background=f"{root}/Vein/Outer_bkg",
+            bandratio_outer_background=f"{bandratio_root}/Vein/Outer_bkg",
         ),
         laterality=LateralitySegmentationOutputPaths(
             eye_laterality=f"{root}/Laterality/EyeLaterality",

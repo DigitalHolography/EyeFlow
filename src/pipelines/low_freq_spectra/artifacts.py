@@ -22,7 +22,6 @@ from plotting.article import (
 from plotting.formatting import TickFormat, add_colorbar, add_legend, apply_tick_format
 from input_output.schema import EyeFlowOutputPaths
 from input_output.writers.article import save_article_figure_pair
-from input_output.writers.png import FigureArtifactWriter
 from utils.logger import Logger
 
 from .frequency import frequency_ticks, read_frequency_bin_table
@@ -92,14 +91,15 @@ def export_spectrogram_figures(output, *, dt_seconds: float | None = None) -> li
         paths.extend(_export_spectra(output, manager, frequency_table[()]))
     paths.extend(_export_distribution_figures(output, manager))
     if output.h5.get(schema.spectrograms_masked_qc.root) is not None:
-        paths.append(FigureArtifactWriter(manager).save_figure(
-            _gap_qc_figure(output, dt_seconds=dt_seconds), "gaps_qc.png", dpi=150,
+        paths.extend(save_article_figure_pair(
+            manager, _gap_qc_figure(output, dt_seconds=dt_seconds), "gaps_qc.png",
+            dpi=150, bbox_inches="tight",
         ))
     return paths
 
 
 def _gap_qc_figure(output, *, dt_seconds=None):
-    """Build a diagnostic panel from persisted QC; export as PNG only."""
+    """Build a diagnostic panel from persisted QC."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 

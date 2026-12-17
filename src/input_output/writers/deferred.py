@@ -57,7 +57,7 @@ def export_figure_writes(snapshot, manager, *, errors=()):
     from matplotlib import pyplot as plt
 
     from .article import render_article_figure_pair
-    from .png import render_figure_pair, write_png_file
+    from .png import render_raster_images
 
     paths = []
     for source in sorted(Path(snapshot).glob("*.pickle")):
@@ -67,15 +67,13 @@ def export_figure_writes(snapshot, manager, *, errors=()):
         for target in targets:
             target.parent.mkdir(parents=True, exist_ok=True)
         if kind == "array":
-            write_png_file(targets[0], payload)
+            render_raster_images(targets, payload)
         else:
             try:
                 FigureCanvasAgg(payload)
                 with matplotlib.rc_context(rc):
                     if kind == "article_pair":
                         render_article_figure_pair(payload, targets, **kwargs)
-                    elif kind == "figure_pair":
-                        render_figure_pair(payload, targets, **kwargs)
                     else:
                         payload.savefig(targets[0], **kwargs)
             finally:

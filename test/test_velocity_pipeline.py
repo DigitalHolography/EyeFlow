@@ -15,7 +15,6 @@ from calculations.blood_flow_velocity.signal_analysis.cardiac_cycle import (
     SuspectedMissedBeatGap,
 )
 from calculations.blood_flow_velocity.signal_analysis.per_beat.signal import per_beat_signal_analysis
-from calculations.topology import annulus_mask
 from input_output.output_manager import OutputManager
 from input_output.runs.layout import HoloRunLayout
 from input_output.schema import EyeFlowOutputPaths
@@ -166,9 +165,13 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
     schema = EyeFlowOutputPaths.active()
     index_path = schema.cardiac_cycle.systolic_peak_frame_indices
     duration_path = schema.cardiac_cycle.systolic_cycle_duration_seconds
+    bands_available = has_bands and not invalid_bands
+    bandratio_selected = bands_available and selection != "doppler_moments"
     background_products = (
-        ("Inner_bkg", has_bands and not invalid_bands, 2, "frequency_bands", "ProcessingBandRatio", 2.0),
-        ("Outer_bkg", has_moments, 2, "doppler_moments", "ProcessingMoments", 2000.0),
+        # ("ImageFeatures", "Inner_bkg", bands_available, "frequency_bands", "ProcessingBandRatio", 2.0),
+        ("ImageFeatures", "Outer_bkg", has_moments, "doppler_moments", "ProcessingMoments", 2000.0),
+        ("ProcessingBandRatio/ImageFeatures", "Outer_bkg", bandratio_selected,
+         "frequency_bands", "ProcessingBandRatio", 2.0),
     )
     with h5py.File(output_path) as output:
         for root in ("ProcessingMoments", "ProcessingBandRatio"):
@@ -178,19 +181,20 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
                 assert attrs["pixel_pitch_source"] == "Holodoppler HD_parameters.pixel_pitch"
                 assert attrs["pixel_pitch_m"] == pytest.approx(20e-6)
         for vessel, vessel_mask in (("Artery", artery), ("Vein", vein)):
-            inner_keys = [key for key in output[f"/ImageFeatures/{vessel}"] if key.startswith("Inner_bkg")]
-            assert inner_keys == (["Inner_bkg"] if has_bands and not invalid_bands else [])
-            for name, available, radius, method, root, frequency in background_products:
-                path = f"/ImageFeatures/{vessel}/{name}"
+            # inner_keys = [key for key in output[f"/ImageFeatures/{vessel}"] if key.startswith("Inner_bkg")]
+            # assert inner_keys == (["Inner_bkg"] if bands_available else [])
+            for group, name, available, method, root, frequency in background_products:
+                path = f"/{group}/{vessel}/{name}"
                 if not available:
                     assert path not in output
                     continue
                 dataset = output[path]
                 data = dataset[()]
-                if method == "frequency_bands":
-                    footprint = ndi.distance_transform_edt(vessel_mask) > radius
-                else:
-                    footprint = ndi.distance_transform_edt(~vessel_mask) <= radius
+                # if name == "Inner_bkg":
+                #     footprint = ndi.distance_transform_edt(vessel_mask) > 2
+                # else:
+                #     footprint = ndi.distance_transform_edt(~vessel_mask) <= 2
+                footprint = ndi.distance_transform_edt(~vessel_mask) <= 2
                 footprint = footprint[::-1].T
                 np.testing.assert_array_equal(np.isfinite(data), footprint)
                 assert np.all(np.isnan(data[~footprint]))
@@ -199,7 +203,7 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
                 assert dataset.shuffle
                 assert np.isnan(dataset.fillvalue)
                 assert dataset.attrs["unit"] == "Hz"
-                assert dataset.attrs["velocity_estimation_method"] == method
+                assert read_dataset_attrs(dataset)["velocity_estimation_method"] == method
                 assert list(dataset.attrs["dimDesc"]) == ["x", "y"]
                 workflow_map = processing_path(schema.analysis.fRMS_bkg_avg, root)
                 if workflow_map in output:
@@ -221,7 +225,7 @@ def test_velocity_workflows_share_background_outputs_and_moments_beat_timing(
         boundaries = output[processing_path(index_path, "ProcessingBandRatio")]
         durations = output[processing_path(duration_path, "ProcessingBandRatio")]
         band_attrs = output["ProcessingBandRatio"].attrs
-        assert band_attrs["velocity_background_mask_operation"] == "erosion"
+        assert band_attrs["velocity_background_mask_operation"] == "dilation"
         assert band_attrs["velocity_background_mask_radius_px"] == 2
         assert "velocity_background_mask_dilation_radius_px" not in band_attrs
         assert band_attrs["velocity_inpainting_working_peak"] == 1000.0
@@ -388,9 +392,6 @@ def test_band_ratio_publishes_signed_rms_velocity_products(
     )
     schema = EyeFlowOutputPaths.active()
     band_root = "ProcessingBandRatio"
-    section = annulus_mask(
-        vessel.shape, (30, 32), estimation.SECTION_INNER_RADIUS_FRAC, estimation.SECTION_OUTER_RADIUS_FRAC,
-    )
     with h5py.File(path) as output:
         camera_pitch = output["Meta/PixelPitchCamera_m"]
         np.testing.assert_allclose(camera_pitch[:], [20e-6, 20e-6])
@@ -409,15 +410,14 @@ def test_band_ratio_publishes_signed_rms_velocity_products(
         boundaries = output[processing_path(
             schema.cardiac_cycle.systolic_peak_frame_indices, band_root,
         )][:]
-        for vessel_name, mask, frequencies in (("artery", vessel, (5, 1)), ("vein", vein, (4, 0.5))):
+        for vessel_name, frequencies in (("artery", (5, 1)), ("vein", (4, 0.5))):
             continuous = getattr(schema.analysis, f"retinal_{vessel_name}_velocity_signal")
             filtered_continuous = getattr(schema.analysis, f"retinal_{vessel_name}_velocity_signal_filtered")
             per_beat = getattr(schema, f"{vessel_name}_per_beat").velocity_signal
             signed = output[processing_path(continuous, band_root)][:]
-            corrected_fraction = np.mean(ndi.distance_transform_edt(mask)[mask & section] > 2)
             positive_hz, negative_hz = frequencies
             delta_hz = (np.sqrt(positive_hz**2 - 2**2), -np.sqrt(2**2 - negative_hz**2))
-            expected = np.repeat(delta_hz, 8) * corrected_fraction * coefficient * 8.52e-7 * 1e3
+            expected = np.repeat(delta_hz, 8) * coefficient * 8.52e-7 * 1e3
             np.testing.assert_allclose(signed, expected, rtol=1e-6)
             expected_beat = per_beat_signal_analysis(signed, boundaries, 3, index_base=0)
             dataset = output[processing_path(per_beat, band_root)]
@@ -439,7 +439,7 @@ def test_band_ratio_publishes_signed_rms_velocity_products(
         assert output[band_root].visit(lambda name: name if name.endswith("_simple") else None) is None
 
 
-@pytest.mark.parametrize("selection", ["both", "doppler_moments"])
+@pytest.mark.parametrize("selection", ["both", "doppler_moments", "bandratio"])
 def test_vessel_overlay_pngs_match_the_workflow_neighborhood_masks(
     tmp_path, inline_output_service, monkeypatch, selection,
 ):
@@ -492,15 +492,20 @@ def test_vessel_overlay_pngs_match_the_workflow_neighborhood_masks(
     assert background_reads == ["/moment0ff"]
 
     png_root = layout.ef_dir / "png"
-    overlay_dir = png_root / "bandratio"
-    overlays = [("moments", "outer")]
-    if selection == "both":
-        overlays.append(("bandratio", "inner"))
+    for png in png_root.rglob("*.png"):
+        eps = layout.ef_dir / "eps" / png.relative_to(png_root).with_suffix(".eps")
+        with eps.open("rb") as stream:
+            assert stream.readline().startswith(b"%!PS-Adobe")
+    workflows = {
+        "both": ("moments", "bandratio"),
+        "doppler_moments": ("moments",),
+        "bandratio": ("bandratio",),
+    }[selection]
     assert set(png_root.rglob("scan_*seg_map_bkg*neighborhood*.png")) == {
-        overlay_dir / f"scan_seg_map_bkg_{side}_neighborhood_{workflow}_{vessel}.png"
-        for workflow, side in overlays for vessel in ("artery", "vein")
+        png_root / workflow / f"scan_seg_map_bkg_outer_neighborhood_{workflow}_{vessel}.png"
+        for workflow in workflows for vessel in ("artery", "vein")
     }
-    for workflow, side in overlays:
+    for workflow in workflows:
         png_dir = png_root / workflow
         eps_dir = layout.ef_dir / "eps" / workflow
         with Image.open(png_dir / f"scan_f_map_colorbar_{workflow}.png") as colorbar:
@@ -509,8 +514,8 @@ def test_vessel_overlay_pngs_match_the_workflow_neighborhood_masks(
         for vessel in ("artery", "vein"):
             with Image.open(png_dir / f"scan_{vessel}_seg_map_bkg_{workflow}.png") as image:
                 original = np.asarray(image.convert("RGB"))
-            overlay_name = f"scan_seg_map_bkg_{side}_neighborhood_{workflow}_{vessel}.png"
-            with Image.open(overlay_dir / overlay_name) as image:
+            overlay_name = f"scan_seg_map_bkg_outer_neighborhood_{workflow}_{vessel}.png"
+            with Image.open(png_dir / overlay_name) as image:
                 overlay = np.asarray(image.convert("RGB"))
             assert original.shape == overlay.shape
             for image in (original, overlay):
@@ -521,14 +526,17 @@ def test_vessel_overlay_pngs_match_the_workflow_neighborhood_masks(
             np.testing.assert_array_equal(overlay[~green], original[~green])
             centers_y = ((np.arange(shape[0]) + 0.5) * green.shape[0] / shape[0]).astype(int)
             centers_x = ((np.arange(shape[1]) + 0.5) * green.shape[1] / shape[1]).astype(int)
-            with Image.open(png_root / "masks" / f"scan_{side}_neighborhood_{vessel}.png") as image:
+            with Image.open(png_root / "masks" / f"scan_outer_neighborhood_{vessel}.png") as image:
                 expected = np.asarray(image) > 0
             np.testing.assert_array_equal(green[np.ix_(centers_y, centers_x)], expected)
-            name = f"scan_histogramVelocity{vessel}_colorbar_{workflow}"
-            with Image.open(png_dir / f"{name}.png") as colorbar:
-                assert colorbar.width > colorbar.height
-            eps = eps_dir / f"{name}.eps"
-            assert eps.read_bytes().startswith(b"%!PS-Adobe")
+            for name in (
+                f"scan_histogramVelocity{vessel}_colorbar_{workflow}",
+                f"scan_colorbar_v_{vessel.capitalize()}_{workflow}",
+            ):
+                with Image.open(png_dir / f"{name}.png") as colorbar:
+                    assert colorbar.width > colorbar.height
+                eps = eps_dir / f"{name}.eps"
+                assert eps.read_bytes().startswith(b"%!PS-Adobe")
 
 
 def _cardiac_cycle():

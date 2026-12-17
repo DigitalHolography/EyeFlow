@@ -146,7 +146,7 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
     images = {}
 
     def record_overlay(writer, fig, suffix, **kwargs):
-        background, overlay = fig.axes[0].images
+        background, overlay = fig.axes[0].images[:2]
         images[suffix] = np.array(background.get_array())
         if suffix.startswith("artery"):
             np.testing.assert_array_equal(overlay.get_array()[..., 3] > 0, vessel_mask)
@@ -170,7 +170,7 @@ def test_pulse_velocity_overlays_use_the_flat_field_mean(tmp_path, monkeypatch, 
     monkeypatch.setattr(export.FigureArtifactWriter, "save_figure_pair", record_overlay)
     monkeypatch.setattr(frequency_maps, "_heatmap_with_colorbar", lambda *a, **kw: [])
     monkeypatch.setattr(flow_maps, "_image_map", lambda *a, **kw: tmp_path / "flow.png")
-    monkeypatch.setattr(flow_maps, "_colorbar", lambda *a, **kw: tmp_path / "colorbar.png")
+    monkeypatch.setattr(flow_maps, "_colorbar", lambda *a, **kw: [tmp_path / "colorbar.png"])
     monkeypatch.setattr(flow_maps, "_histogram_plot", lambda *a: [])
     monkeypatch.setattr(flow_maps, "_combined_plot", lambda *a: tmp_path / "combined.png")
 
