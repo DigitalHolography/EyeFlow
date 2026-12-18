@@ -190,6 +190,9 @@ publish velocity products. The two velocity estimators use different inputs:
 Both dilate the vessel support with a 2-pixel disk by default, fill the
 resulting region with Telea, and convert the signed RMS difference to
 **physical velocity in mm/s**. Provenance records the mask operation and
+Both dilate the vessel support with a 2-pixel disk by default, fill the
+resulting region with Telea, and convert the signed RMS difference to
+**physical velocity in mm/s**. Provenance records the mask operation and
 radius. Unfilled finite pixels retain their measured frequency. Vessel
 averages use the original measurement masks, so unfilled finite vessel
 pixels contribute zero to the corrected signal.
@@ -199,6 +202,13 @@ The JSON setting `velocity_conversion_mode` defaults to `"default"` with
 `C = 8`. The `"experimental"` mode uses `C = 2 / NA`. Velocity provenance
 records the selected mode and the coefficient used.
 
+The shared `/ImageFeatures/Artery` and `/ImageFeatures/Vein` groups store
+Doppler moments' `Outer_bkg` when the inputs yield a reconstruction. A
+successful selected BandRatio workflow writes `Outer_bkg` in both vessel
+groups under `/ProcessingBandRatio/ImageFeatures`. Each map is a losslessly
+compressed float32 image in lower-left `(x, y)` order. It contains
+time-averaged reconstructed RMS frequency in Hz within the dilated vessel
+footprint, clipped to the reconstruction mask, and NaN elsewhere.
 The shared `/ImageFeatures/Artery` and `/ImageFeatures/Vein` groups store
 Doppler moments' `Outer_bkg` when the inputs yield a reconstruction. A
 successful selected BandRatio workflow writes `Outer_bkg` in both vessel
@@ -225,7 +235,11 @@ The full-field RMS frequency map `<stem>_f_map_<workflow>.png` has a grayscale
 colorbar in kHz saved as `<stem>_f_map_colorbar_<workflow>` in PNG and EPS.
 For each vessel, BandRatio writes
 `<stem>_seg_map_bkg_outer_neighborhood_bandratio_<vessel>.png` and Doppler
+`<stem>_seg_map_bkg_outer_neighborhood_bandratio_<vessel>.png` and Doppler
 moments writes `<stem>_seg_map_bkg_outer_neighborhood_moments_<vessel>.png`.
+Each workflow saves its overlays in its own folder (`png/bandratio/` or
+`png/moments/`) and marks the outer neighborhood in pure green.
+The vessel background maps and overlays fill the image frame without
 Each workflow saves its overlays in its own folder (`png/bandratio/` or
 `png/moments/`) and marks the outer neighborhood in pure green.
 The vessel background maps and overlays fill the image frame without
@@ -284,7 +298,11 @@ layout and artifact lists.
 Every run image under `png/` has a matching file under `eps/` with the same
 relative path and basename. Figure pairs share one layout and crop. Raster
 images such as masks retain their native pixel grid in EPS.
+Every run image under `png/` has a matching file under `eps/` with the same
+relative path and basename. Figure pairs share one layout and crop. Raster
+images such as masks retain their native pixel grid in EPS.
 Workflow-specific PNG, EPS, and GIF filenames include `_moments` or
+`_bandratio` before the extension. Neighborhood overlays append the
 `_bandratio` before the extension. Neighborhood overlays append the
 vessel name after the workflow.
 
