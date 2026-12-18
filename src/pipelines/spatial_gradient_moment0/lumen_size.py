@@ -9,8 +9,7 @@ import numpy as np
 from calculations.math import nanmean, nanmedian
 from plotting.article import DIAGNOSTIC_ARTICLE_STYLE, apply_article_style
 from plotting.formatting import LegendLayout, add_legend
-from input_output.output_manager import OutputType
-from input_output.writers.png import write_png_figure
+from input_output.writers.article import save_article_figure_pair
 
 
 def export_lumen_size_pngs(
@@ -110,5 +109,6 @@ def _save_lumen_size_plot(
     )
     ax.grid(True, alpha=0.25)
     apply_article_style(fig)
-    path = output.path_for(OutputType.PNG, f"lumen_size/{filename}")
-    return write_png_figure(path, fig, dpi=150, bbox_inches="tight", close=True)
+    return save_article_figure_pair(
+        output, fig, f"lumen_size/{filename}", dpi=150, bbox_inches="tight",
+    )[0]

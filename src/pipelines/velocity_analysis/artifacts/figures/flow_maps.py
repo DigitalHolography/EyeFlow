@@ -9,7 +9,6 @@ import numpy as np
 from .signal_inputs import (
     HistogramData,
     histogram_matrix as _histogram_matrix,
-    vessel_histogram_masks,
 )
 from calculations.math.arrays import rescale as _rescale
 from input_output.writers.png import FigureArtifactWriter as FigureWriter
@@ -62,7 +61,7 @@ def _export_flow_maps(writer: FigureWriter, ctx: PulseFigureContext) -> list[Pat
             colorbar=True,
             label=ctx.velocity_colorbar_label,
         ),
-        _colorbar(
+        *_colorbar(
             writer,
             "colorbar_v_Artery.png",
             cmap=_matlab_vessel_colormap("artery"),
@@ -70,7 +69,7 @@ def _export_flow_maps(writer: FigureWriter, ctx: PulseFigureContext) -> list[Pat
             vmax=vmax,
             label=ctx.velocity_colorbar_label,
         ),
-        _colorbar(
+        *_colorbar(
             writer,
             "colorbar_v_Vein.png",
             cmap=_matlab_vessel_colormap("vein"),
@@ -82,13 +81,9 @@ def _export_flow_maps(writer: FigureWriter, ctx: PulseFigureContext) -> list[Pat
     flow_rgb = _flow_rgb(ctx, velocity_avg_display, None)
     writer.save_image(flow_rgb, "v_map.png")
     paths.append(writer.path("v_map.png"))
-    exclude = ctx.vessel_neighborhoods if ctx.velocity_semantics.method == "frequency_bands" else None
-    artery_mask, vein_mask = vessel_histogram_masks(
-        ctx.artery_section_mask, ctx.vein_section_mask, exclude=exclude,
-    )
     histogram_video = velocity_avg_display[None, :, :] if velocity_map is None else velocity_map
-    artery_histogram = _histogram_matrix(histogram_video, artery_mask)
-    vein_histogram = _histogram_matrix(histogram_video, vein_mask)
+    artery_histogram = _histogram_matrix(histogram_video, ctx.artery_section_mask)
+    vein_histogram = _histogram_matrix(histogram_video, ctx.vein_section_mask)
     paths.extend(_histogram_plot(writer, ctx, artery_histogram, "histogramVelocityartery.png", "artery"))
     paths.extend(_histogram_plot(writer, ctx, vein_histogram, "histogramVelocityvein.png", "vein"))
     paths.append(_combined_plot(writer, ctx, flow_rgb, artery_histogram, vein_histogram))

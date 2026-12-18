@@ -186,12 +186,20 @@ def _cycles(ctx: PipelineContext) -> None:
 
 def _publish(ctx):
     candidates, initial_failures = ctx.dag.require("workflows")
+    sources, _, _ = ctx.dag.require("inputs")
+    estimates, _ = ctx.dag.require("estimates")
     failures, variants = dict(initial_failures), []
     for variant in candidates:
         variant = replace(variant, state=dict(variant.state))
         try:
             packed = pack_velocity_outputs(variant.state[VELOCITY_STATE])
             qualified = {processing_path(path, variant.output_namespace): value for path, value in packed.items()}
+            if variant.name == "frequency_bands":
+                qualified.update(pack_vessel_background_outputs(
+                    estimates[variant.name],
+                    sources[variant.name].segmentation.vessels,
+                    bandratio_outer=True,
+                ))
             output = PipelineH5Output(ctx.runtime.work_h5, processing_root=variant.output_namespace,
                                       provenance=variant.provenance)
             output.set_attrs(variant.provenance)
@@ -203,12 +211,16 @@ def _publish(ctx):
             variants.append(variant)
     if not variants:
         raise RuntimeError(f"No selected velocity workflow completed: {failures}")
-    sources, _, _ = ctx.dag.require("inputs")
-    estimates, _ = ctx.dag.require("estimates")
     background_outputs = {}
-    for method, estimate in estimates.items():
-        background_outputs.update(
-            pack_vessel_background_outputs(estimate, sources[method].segmentation.vessels)
+    # The shared export used to include the BandRatio Inner_bkg maps.
+    # for method, estimate in estimates.items():
+    #     background_outputs.update(
+    #         pack_vessel_background_outputs(estimate, sources[method].segmentation.vessels)
+    #     )
+    moments = estimates.get("doppler_moments")
+    if moments is not None:
+        background_outputs = pack_vessel_background_outputs(
+            moments, sources["doppler_moments"].segmentation.vessels,
         )
     ctx.dag.handoff("background_outputs", background_outputs)
     results = {variant.name: variant.state[VELOCITY_STATE] for variant in variants}

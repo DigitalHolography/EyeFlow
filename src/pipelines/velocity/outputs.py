@@ -6,7 +6,8 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from calculations.topology.morphology import dilate_background_mask, erode_background_mask
+from calculations.topology.morphology import dilate_background_mask
+# from calculations.topology.morphology import erode_background_mask
 from input_output.schema import EyeFlowOutputPaths
 from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_ROOTS
 from input_output.schema.output_payload import DatasetValue
@@ -86,15 +87,15 @@ def pack_velocity_outputs(
 
 
 def pack_vessel_background_outputs(
-    estimate: RetinalVelocityData, vessels: VesselMasks,
+    estimate: RetinalVelocityData, vessels: VesselMasks, *, bandratio_outer: bool = False,
 ) -> dict[str, DatasetValue]:
     """Export each vessel's footprint of the actual reconstructed frequency map."""
     segmentation = EyeFlowOutputPaths.active().segmentation
     provenance = estimate.provenance
     method = provenance["velocity_estimation_method"]
-    is_inner = method == "frequency_bands"
+    # is_inner = method == "frequency_bands" and not bandratio_outer
     radius = int(provenance["velocity_background_mask_radius_px"])
-    apply_morphology = erode_background_mask if is_inner else dilate_background_mask
+    # apply_morphology = erode_background_mask if is_inner else dilate_background_mask
     summary_keys = processing_summary_keys(VELOCITY_WORKFLOW_ROOTS[method])
     attrs = velocity_dataset_attrs(estimate)
     attrs.pop("velocity_quantity")
@@ -108,12 +109,17 @@ def pack_vessel_background_outputs(
 
     outputs = {}
     for paths, vessel_mask in ((segmentation.artery, vessels.artery), (segmentation.vein, vein)):
-        footprint = apply_morphology(vessel_mask, radius)
+        # footprint = apply_morphology(vessel_mask, radius)
+        footprint = dilate_background_mask(vessel_mask, radius)
         footprint &= estimate.maps.background_reconstruction_mask
         data, spatial_attrs = _spatial_map_value(
             np.where(footprint, estimate.maps.frms_background_average, np.nan), attrs=attrs,
         )
-        path = paths.inner_background if is_inner else paths.outer_background
+        if bandratio_outer:
+            path = paths.bandratio_outer_background
+        else:
+            # path = paths.inner_background if is_inner else paths.outer_background
+            path = paths.outer_background
         outputs[path] = DatasetValue(
             data, spatial_attrs, h5_options={"compression": "gzip", "sparse_nan_chunks": True},
         )

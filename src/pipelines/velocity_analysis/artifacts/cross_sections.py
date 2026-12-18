@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from input_output.output_manager import OutputManager
+from input_output.writers.png import save_raster_pair
 from pipeline_engine.context import PipelineOutput
 
 from ..models import VelocitySegmentResult
@@ -55,8 +56,6 @@ def _export_mean_images(
     paths: list[Path] = []
     for root_folder, images in (("rotated_mean", unmasked), ("rotated_mean_masked", masked)):
         for ring_index, branch_id, image in zip(rings, branches, images, strict=True):
-            path = output.write_png(
-                image, f"{root_folder}/{vessel_folder}/ring_{ring_index + 1:03d}_branch_{branch_id:03d}.png",
-            )
-            paths.append(Path(path))
+            filename = f"{root_folder}/{vessel_folder}/ring_{ring_index + 1:03d}_branch_{branch_id:03d}.png"
+            paths.extend(save_raster_pair(output, image, filename))
     return paths

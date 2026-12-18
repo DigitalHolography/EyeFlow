@@ -69,8 +69,32 @@ def _write_figures(output):
     plt.close(fig)
     pixels = np.array([[np.nan, -1, 0], [2, 3, 5]], dtype=np.float32)
     paths.append(output.write_png(pixels, "array.png"))
+    paths.append(output.path_for(OutputType.EPS, "array.eps"))
+    paths.append(output.path_for(OutputType.EPS, "diagnostic.eps"))
     pixels[:] = 200
     return paths
+
+
+def test_eps_blends_overlapping_fills_and_keeps_signal_and_type_vector(tmp_path, caplog):
+    manager = OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.holo"))
+    fig = Figure(figsize=(3, 2))
+    ax = fig.subplots()
+    ax.fill_between([0, .7], 0, 1, color="red", alpha=.5, label="band")
+    ax.fill_between([.3, 1], 0, 1, color="blue", alpha=.5)
+    ax.plot([0, 1], [0, 1], color="black", linewidth=2.75, label="signal")
+    ax.grid(alpha=.25)
+    ax.text(.05, .9, "QC", bbox={"facecolor": "white", "alpha": .85})
+    ax.legend(framealpha=.8)
+    ax.set(xlim=(0, 1), ylim=(0, 1), xlabel="Time")
+    png, eps = save_article_figure_pair(manager, fig, "overlap", dpi=100)
+    assert "does not support transparency" not in caplog.text
+    data = eps.read_bytes()
+    assert b"glyphshow" in data and b"2.75 setlinewidth" in data
+    # PostScript embeds RGB scanlines as hex. Compare a pixel inside both fills.
+    with Image.open(png) as image:
+        pixel = bytes(image.convert("RGB").getpixel((145, 130)))
+    np.testing.assert_allclose(list(pixel), [127, 63, 191], atol=1)
+    assert pixel.hex().encode() in b"".join(data.split())
 
 
 def _eps_payload(path):
@@ -78,10 +102,28 @@ def _eps_payload(path):
             if not line.startswith((b"%%CreationDate:", b"%%Title:"))]
 
 
-def test_shared_writers_capture_automatically_and_report_consumes_identical_files(tmp_path):
+def test_rotated_mean_snapshot_returns_both_formats_for_publication(tmp_path):
+    import pickle
+    from pipelines.velocity_analysis.artifacts.cross_sections import export_rotated_mean_snapshot
+
+    manager = OutputManager(HoloRunLayout.from_holo(tmp_path / "scan.holo"))
+    snapshot = tmp_path / "rotated.pickle"
+    pixels = np.arange(6, dtype=np.float32).reshape(1, 2, 3)
+    snapshot.write_bytes(pickle.dumps({"artery": ([0], [3], pixels, pixels)}))
+    paths = export_rotated_mean_snapshot(snapshot, manager)
+    assert set(paths) == {
+        manager.layout.ef_dir / fmt / folder / "artery" / f"scan_ring_001_branch_003.{fmt}"
+        for folder in ("rotated_mean", "rotated_mean_masked")
+        for fmt in ("png", "eps")
+    }
+    assert all(path.is_file() for path in paths)
+
+
+def test_shared_writers_capture_automatically_and_report_consumes_identical_files(tmp_path, caplog):
     original = OutputManager(HoloRunLayout.from_holo(tmp_path / "sync/scan.holo"))
     managed = OutputManager(HoloRunLayout.from_holo(tmp_path / "async/scan.holo"))
     expected = _write_figures(original)
+    assert "does not support transparency" not in caplog.text
     written = []
 
     def source(ctx):
