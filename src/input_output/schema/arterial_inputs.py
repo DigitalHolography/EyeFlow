@@ -12,7 +12,7 @@ import numpy as np
 
 from input_output.readers.nodes import is_dataset
 
-WALL_QC_RGB = "wall_qc_rgb"
+WALL_MASK = "wall_mask"
 CHANNEL_UNITS = {
     "sigma": "kHz", "sigma_bkg": "kHz", "sigma_I": "kHz",
     "R": "1", "R_bkg": "1", "R_I": "1",

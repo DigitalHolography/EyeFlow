@@ -65,12 +65,12 @@ in kHz and dimensionless `R`, `R_bkg`, `R_I`. All six arrays have axes
 `(t,b,k,r)`. Unmatched locations are NaN in both conditions. A matched
 location can still have missing samples, which remain NaN.
 
-Inspect the [inner-strip overlay](arterial-channels.md) under
-`subjects/S01/B1/wall_qc_rgb` and `subjects/S01/post_squat/wall_qc_rgb`.
-Each image shows all sampled inner strips for that recording, including
-locations outside the reviewed matches. The RGB images use the native
-`(y,x,rgb)` raster with an upper-left origin and may differ in size. If an
-older recording lacks the image, its paired condition will omit it.
+Inspect the [inner-strip mask](arterial-channels.md) under
+`subjects/S01/B1/wall_mask` and `subjects/S01/post_squat/wall_mask`.
+Each binary mask marks both inner strips wherever both sides contributed to
+the recording, including locations outside the reviewed matches. One-sided
+segments contribute no pixels. Each recording retains its own lower-left
+`(x,y)` grid. Older recordings without this mask remain usable.
 
 For example, read all beats at the first reviewed B1 location.
 

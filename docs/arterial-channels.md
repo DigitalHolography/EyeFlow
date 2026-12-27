@@ -106,39 +106,28 @@ mean powers and F to a common phase grid before division or square root.
 
 ## Check the inner strips
 
-Open `/Processing/ArterialChannels/wall_qc_rgb` as an image in HDFView.
-Zoom in until individual pixels are visible. Look for two distinct strips
-that follow the original DopplerView mask edge, with gray lumen between them.
-Check gaps, bends and branch points against the segmentation.
+`/Processing/ArterialChannels/wall_mask` is a Boolean mask on the original
+image grid. A pixel is 1 if it contributes to either inner strip of at least
+one segment with support on both sides. All other pixels are 0. Overlapping
+samples count once. Like other EyeFlow masks, it uses lower-left `(x,y)`
+coordinates and stores 0 and 1 as uint8 with `original_class="bool"`.
 
-| Color | Meaning |
-|---|---|
-| Gray | Original arterial mask outside the bilateral sample |
-| Cyan | Left inner strip |
-| Amber | Right inner strip |
-| Pink | Pixel used on opposite sides in overlapping segments |
-| Black | Outside the original arterial mask |
+The full `ImageFeatures/Artery/Mask/InnerNeighborhood` can include unsampled
+edges. The separate `wall_left_mask` and `wall_right_mask` retain evidence
+from one-sided segments. Use `wall_coverage` for fractional areas.
 
-Left and right follow the local sampling direction. Both sides must be
-present in a segment for its strips to be colored. A segment with only
-one side contributes no color. The separate `wall_left_mask` and
-`wall_right_mask` maps retain this one-sided evidence. All positive-area
-pixels are visible. Use `wall_coverage` for their fractional weights.
+For a visual check, open either of these PNGs in the EF output directory.
 
-This uint8 HDF5 truecolor image has shape `(height,width,3)`, RGB order
-and an upper-left origin. Read it directly for display. To compare it to
-an EyeFlow lower-left `(x,y)` map, display that map as `map_xy.T[::-1]`.
-The `legend` and `legend_rgb` attributes give the color key.
+- `png/masks/<stem>_sampled_inner_neighborhood_artery.png` shows sampled
+  pixels in white on black, at the original resolution.
+- `png/<method>/<stem>_seg_map_bkg_inner_neighborhood_<method>_artery.png`
+  highlights the same pixels in green over the arterial map, using the
+  outer-neighborhood display style. Each successful method (`moments` or
+  `bandratio`) has its own background. Check that the strips follow both
+  walls with visible lumen between them, especially at bends and branches.
 
-```python
-import h5py
-import matplotlib.pyplot as plt
-
-with h5py.File("scan_EF.h5", "r") as f:
-    rgb = f["Processing/ArterialChannels/wall_qc_rgb"][()]
-plt.imshow(rgb, interpolation="nearest", origin="upper")
-plt.show()
-```
+To read the mask in the PNG orientation with h5py, use
+`f["Processing/ArterialChannels/wall_mask"][()].T[::-1].astype(bool)`.
 
 ## Timing and quality checks
 

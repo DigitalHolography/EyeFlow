@@ -30,6 +30,14 @@ class ArterialMasks:
     radius_px: float
 
     @cached_property
+    def sampled_wall_mask(self) -> np.ndarray:
+        """Union of both sides of the segments actually used for the I channels."""
+        support = np.zeros(self.wall_coverage.shape, dtype=bool)
+        for indices in self.wall.flat:
+            support.flat[indices] = True
+        return support
+
+    @cached_property
     def wall_weights(self) -> np.ndarray:
         """Fractional areas in exactly the same order as the bilateral indices."""
         weights = np.empty(self.rv.shape, dtype=object)
