@@ -43,6 +43,8 @@ HD_SKIP_EVERY_KEY = "skip_every"
 HD_BATCH_STRIDE_KEY = "batch_stride"
 HD_PARAMETERS_KEY = "HD_parameters"
 HD_BATCH_SIZE_KEY = "batch_size"
+HD_WELCH_ENABLED_KEY = "welch_enabled"
+HD_WELCH_BATCH_SIZE_KEY = "welch_batch_size"
 HD_SPECTROGRAM_FREQUENCY_START_KEY = "spectrogram_frequency_start"
 HD_SPECTROGRAM_FREQUENCY_END_KEY = "spectrogram_frequency_end"
 HD_SPECTROGRAM_FREQUENCY_BINNING_KEY = "spectrogram_frequency_binning"
@@ -250,14 +252,24 @@ class HolodopplerSource(TypedSource):
     def spectrogram_frequency_parameters(self, bin_count: int) -> dict[str, object]:
         """Resolve the original FFT size and validate the 4-D HD export layout.
 
-        The FFT processes one full batch, independently of registration batches
-        and Shack-Hartmann reference windows. Mirror main_default's frequency
-        selection before averaging; unresolved HD bounds mean the full spectrum.
+        HD averages Welch periodograms on the segment grid. Otherwise the FFT
+        spans a full batch. Both paths select and bin the resulting power grid.
         """
-        parameters = self._parameters() or {}
+        embedded = self._parameters() or {}
+        # Read the FFT mode and segment length together, avoiding stale sidecar
+        # settings when the recording itself describes its FFT geometry.
+        geometry_keys = (
+            HD_BATCH_SIZE_KEY, HD_WELCH_ENABLED_KEY, HD_SPECTROGRAM_FREQUENCY_START_KEY,
+            HD_SPECTROGRAM_FREQUENCY_END_KEY, HD_SPECTROGRAM_FREQUENCY_BINNING_KEY,
+        )
+        use_embedded = any(key in embedded for key in geometry_keys)
+        parameters = embedded if use_embedded else self._config
+        metadata_path = f"/{HD_PARAMETERS_KEY}" if use_embedded else HD_CONFIG_FILENAME
         batch_size = scalar_from_value(parameters.get(HD_BATCH_SIZE_KEY))
+        fft_source = metadata_path
         if batch_size is None:
             batch_size = scalar_from_value(self._config.get(HD_BATCH_SIZE_KEY))
+            fft_source = HD_CONFIG_FILENAME
         if (
             isinstance(batch_size, (bool, np.bool_))
             or not isinstance(batch_size, (int, float, np.integer, np.floating))
@@ -265,6 +277,20 @@ class HolodopplerSource(TypedSource):
         ):
             raise ValueError("HoloDoppler spectrogram batch_size must be an integer of at least two.")
         fft_bin_count = int(batch_size)
+        fft_parameter = HD_BATCH_SIZE_KEY
+        welch_enabled = parameters.get(HD_WELCH_ENABLED_KEY, False)
+        if not isinstance(welch_enabled, bool):
+            raise ValueError("HD welch_enabled must be a boolean.")
+        if welch_enabled:
+            segment = parameters.get(HD_WELCH_BATCH_SIZE_KEY)
+            if (
+                isinstance(segment, bool) or not isinstance(segment, int)
+                or not 2 <= segment <= batch_size
+            ):
+                raise ValueError("HD welch_batch_size must be an integer from two through batch_size.")
+            fft_bin_count = segment
+            fft_parameter = HD_WELCH_BATCH_SIZE_KEY
+            fft_source = metadata_path
         start = scalar_from_value(parameters.get(HD_SPECTROGRAM_FREQUENCY_START_KEY))
         end = scalar_from_value(parameters.get(HD_SPECTROGRAM_FREQUENCY_END_KEY))
         bounds_available = all(
@@ -282,7 +308,7 @@ class HolodopplerSource(TypedSource):
         selected_count = end_index + max(0, fft_bin_count - (start_index + fft_bin_count // 2))
         if bin_count < 1 or selected_count == 0 or selected_count % bin_count:
             raise ValueError(
-                f"HD /spectrograms has {bin_count} bins, but batch_size={fft_bin_count} "
+                f"HD /spectrograms has {bin_count} bins, but {fft_parameter}={fft_bin_count} "
                 f"and frequency bounds ({start}, {end}) select {selected_count} FFT samples, "
                 "which must divide into whole averaged bins."
             )
@@ -298,16 +324,13 @@ class HolodopplerSource(TypedSource):
         return {
             "fft_bin_count": fft_bin_count,
             "frequency_binning_factor": binning_factor,
-            "fft_bin_count_parameter": HD_BATCH_SIZE_KEY,
-            "fft_bin_count_source_path": (
-                f"/{HD_PARAMETERS_KEY}" if parameters.get(HD_BATCH_SIZE_KEY) is not None
-                else HD_CONFIG_FILENAME
-            ),
+            "fft_bin_count_parameter": fft_parameter,
+            "fft_bin_count_source_path": fft_source,
             "frequency_selection": "HD_spectrogram_frequency_bounds",
             HD_SPECTROGRAM_FREQUENCY_START_KEY: start,
             HD_SPECTROGRAM_FREQUENCY_END_KEY: end,
             "frequency_selection_source": (
-                f"/{HD_PARAMETERS_KEY}" if bounds_available else "full_spectrum_fallback"
+                metadata_path if bounds_available else "full_spectrum_fallback"
             ),
             "selected_fft_sample_count": selected_count,
         }

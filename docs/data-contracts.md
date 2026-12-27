@@ -79,10 +79,12 @@ exist, rates must agree within a relative tolerance of 10⁻⁶. Embedded HD
 calibration takes precedence over a sidecar. Unmarked legacy files with
 neither field retain the camera rate.
 
-The FFT rate, HD `batch_size`, selected frequency range and binning determine
-signed bin centers and the spacing used by pooled and per-phase spectral
-areas. The signed bin table remains in
-export order, positive bins followed by negative bins. If selection bounds are
+The FFT length is `welch_batch_size` when HD enables Welch averaging and
+`batch_size` otherwise. Welch stride controls segment overlap within a batch.
+The FFT length, spectral sample rate, selected frequency range and binning
+determine signed bin centers and the spacing used by pooled and per-phase
+spectral areas. The signed bin table follows HD export order, positive bins
+followed by negative bins. If selection bounds are
 missing, use the full FFT range `(start=0, end=0.5)`; do not infer a crop from
 output bin count. `calculations/math/frequency.py` owns the conversion. Invalid
 calibration omits calibrated tables, metrics, and frequency figures while

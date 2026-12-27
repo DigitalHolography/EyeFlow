@@ -64,6 +64,48 @@ def test_frequency_table_matches_current_hd_selection_before_averaging(tmp_path)
             assert table[5] == pytest.approx(3.110529296875)
 
 
+@pytest.mark.parametrize("embedded", [True, False])
+def test_welch_segment_length_sets_fft_grid_without_changing_cadence(tmp_path, embedded):
+    schema = EyeFlowOutputPaths.active()
+    metadata = {
+        "batch_size": 512, "batch_stride": 640, "sampling_freq": 64000, "skip_every": 2,
+        "welch_enabled": True, "welch_batch_size": 256, "welch_stride": 128,
+        "spectrogram_frequency_binning": 2,
+        "spectrogram_frequency_start": 0.125, "spectrogram_frequency_end": 0.375,
+    }
+    # HD selects two 96-bin runs from each 256-point periodogram, then averages pairs.
+    raw = np.fft.fftfreq(256, d=1 / 32000)
+    expected = np.r_[raw[:96], raw[160:]].reshape(-1, 2).mean(axis=1) / 1000
+    with h5py.File(tmp_path / "hd.h5", "w") as hd, h5py.File(tmp_path / "out.h5", "w") as out:
+        hd["HD_parameters"] = json.dumps(metadata if embedded else {"sampling_freq": 64000})
+        source = HolodopplerSource(
+            RawH5SourceReader(h5file=hd, label="HD"),
+            {"welch_enabled": False, "batch_size": 512} if embedded else metadata,
+        )
+        out[schema.sampling_frequency_hz] = source.sampling_frequency_hz()
+        write_frequency_bin_table(SimpleNamespace(h5=PipelineH5Output(out)), expected.size, hd=source)
+        table = out[schema.spectrograms_frequency_bin_table]
+        np.testing.assert_allclose(table[:], expected)
+        assert table.attrs["fft_bin_count_parameter"] == "welch_batch_size"
+        expected_source = "/HD_parameters" if embedded else "parameters.json"
+        assert table.attrs["fft_bin_count_source_path"] == expected_source
+        assert table.attrs["frequency_selection_source"] == expected_source
+        assert table.attrs["fft_bin_count"] == 256
+        assert table.attrs["frequency_bin_spacing_khz"] == pytest.approx(0.25)
+        assert source.timing().dt_seconds == pytest.approx(0.01)
+
+
+@pytest.mark.parametrize("size", [None, True, 0, 4.5, 1024])
+def test_invalid_active_welch_size_cannot_fall_back_to_outer_batch(tmp_path, size):
+    with h5py.File(tmp_path / "hd.h5", "w") as hd:
+        hd["HD_parameters"] = json.dumps({
+            "batch_size": 512, "welch_enabled": True, "welch_batch_size": size,
+        })
+        source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
+        with pytest.raises(ValueError, match="welch_batch_size"):
+            source.spectrogram_frequency_parameters(128)
+
+
 def test_unknown_or_inconsistent_export_geometry_skips_table_without_losing_power(tmp_path):
     batch_size, bin_count = 256, 63
     schema = EyeFlowOutputPaths.active()
