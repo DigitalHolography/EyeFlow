@@ -265,15 +265,19 @@ dimensionless velocity metadata is invalid.
 A failed method does not erase the other's accepted products; run status and
 failure attributes identify partial results.
 
-## Arterial channels
+## Beat-resolved spectral channels
 
-The optional [arterial export](arterial-channels.md) writes one shared
-`/Processing/ArterialChannels` group per acquisition. Its six `(t,b,k,r)`
-datasets use native HD powers, exact study windows and shared arterial timing.
-The Boolean `wall_mask` uses lower-left `(x,y)` axes. It stores 1 on the
-sampled inner strips of bilateral segments and 0 everywhere else.
-The binary PNG and the green arterial overlay show the same pixels.
-[Cross-recording correspondence](arterial-pairs.md) requires a reviewed map.
+The optional [arterial_channels export](arterial-channels.md) writes raw
+`(t,b,k,r)` arrays to `Velocity/PerBeat/Segments/Raw/{Artery,Vein}`.
+Find `sigma`, `sigma_I` and `sigma_bkg` under `/ProcessingMoments` in kHz.
+Find `R`, `R_I` and `R_bkg` under `/ProcessingBandRatio` as dimensionless ratios.
+These groups carry their own HD source, unit and timing metadata, independent
+of the parent velocity conversion. Both methods share the same segment grid
+within a vessel class. Both vessel classes use the same arterial beat times.
+Each group includes a Boolean `wall_mask` on lower-left `(x,y)` axes for the
+sampled bilateral strips. PNGs show these pixels in white on black or in
+green over the vessel map. [Cross-recording correspondence](arterial-pairs.md)
+requires a reviewed map for each class.
 
 ## Blood-volume rate
 

@@ -1,9 +1,10 @@
-"""Numerical references for the six beat-resolved, uncorrected arterial channels."""
+"""Numerical references for the six beat-resolved, uncorrected vessel channels."""
 
 import numpy as np
 import pytest
 
-from calculations.arterial_channels import compute_arterial_channels
+from calculations.arterial_channels import compute_arterial_channels, compute_vessel_channels
+from calculations.topology.arterial_masks import VesselMasks
 
 
 def _case():
@@ -141,6 +142,19 @@ def test_full_artery_and_background_must_cover_both_lumen_and_inner_rim():
             compute_arterial_channels(*videos, **{**options, "background_mask": missing}, artery_mask=artery)
 
 
+class _TracedVideo:
+    def __init__(self, source, chunk):
+        self.data, self.shape, self.dtype = source, source.shape, source.dtype
+        self.chunk = chunk
+        self.read = []
+
+    def __getitem__(self, interval):
+        assert isinstance(interval, slice)
+        assert interval.stop - interval.start <= self.chunk
+        self.read.extend(range(interval.start, interval.stop))
+        return self.data[interval]
+
+
 @pytest.mark.parametrize("chunk", [1, 2, 5, 8])
 def test_unequal_beats_interpolate_powers_once_per_chunk_before_nonlinear_operations(chunk):
     videos, options = _case()
@@ -148,18 +162,7 @@ def test_unequal_beats_interpolate_powers_once_per_chunk_before_nonlinear_operat
     for video, power in zip(videos, (1 + frames, 1e6 * (frames + 1)**2, 1 + frames, 2 * frames)):
         video[:] = power[:, None, None]
 
-    class Lazy:
-        def __init__(self, source):
-            self.data, self.shape, self.dtype = source, source.shape, source.dtype
-            self.read = []
-
-        def __getitem__(self, interval):
-            assert isinstance(interval, slice)
-            assert interval.stop - interval.start <= chunk
-            self.read.extend(range(interval.start, interval.stop))
-            return self.data[interval]
-
-    lazy = [Lazy(v) for v in videos]
+    lazy = [_TracedVideo(v, chunk) for v in videos]
     result = compute_arterial_channels(*lazy, **options, phase_count=6, chunk_frames=chunk)
     for video in lazy:
         assert video.read == list(range(1, 7))
@@ -219,3 +222,92 @@ def test_inconsistent_coordinates_are_rejected(bad):
     videos, options = _case()
     with pytest.raises(ValueError):
         compute_arterial_channels(*videos, **{**options, **bad})
+
+
+def _two_vessels():
+    videos, options = _case()
+    artery = np.zeros((5, 7), bool)
+    vein = np.zeros_like(artery)
+    artery.flat[8:12] = artery.flat[20] = True
+    vein.flat[21:28] = vein.flat[29:31] = True
+
+    def grid(shape, rv, left, right, coverage):
+        arrays = [np.empty(shape, object) for _ in range(3)]
+        for array, regions in zip(arrays, (rv, left, right)):
+            for index, region in enumerate(regions):
+                array.flat[index] = np.asarray(region, dtype=np.intp)
+        return VesselMasks(*arrays, coverage, 2.)
+
+    masks = {
+        "artery": grid((1, 2), [[8, 9, 10, 11], [20]], [[8], []], [[11], []], artery.astype(float)),
+        "vein": grid((2, 1), [[22, 23, 24, 25, 26], [29, 30]], [[21, 22], [29]], [[26, 27], []],
+                     vein.astype(float)),
+    }
+    # Two unlabelled edge pixels and two half-weighted interior pixels.
+    masks["vein"].wall_coverage.flat[[22, 26]] = 0.5
+    videos[1][:, 3] = 3e6 * np.arange(1, 8)[:, None] * [9, 16, 25, 25, 25, 16, 9]
+    videos[2][:, 3] = [1, 2, 4, 4, 4, 2, 1]
+    videos[3][:, 3] = [9, 6, 12, 12, 12, 6, 9]
+    return videos, masks, {"artery": artery, "vein": vein}, dict(
+        cycle_boundaries=options["cycle_boundaries"], dt_seconds=options["dt_seconds"],
+        background_mask=artery | vein, chunk_frames=2,
+    )
+
+
+def test_artery_and_vein_use_separate_grids_and_one_pass_on_the_same_beat_clock(monkeypatch):
+    from calculations import arterial_channels
+
+    videos, masks, vessels, options = _two_vessels()
+    expected = {
+        name: compute_arterial_channels(
+            *videos, rv_mask=grid.rv, i_mask=grid.wall, i_weights=grid.wall_weights,
+            artery_mask=vessels[name], **options,
+        )
+        for name, grid in masks.items()
+    }
+
+    fills = 0
+    interpolate = arterial_channels._interpolate_power
+
+    def count_fills(frame, mask):
+        nonlocal fills
+        fills += 1
+        return interpolate(frame, mask)
+
+    monkeypatch.setattr(arterial_channels, "_interpolate_power", count_fills)
+    sources = [_TracedVideo(v, options["chunk_frames"]) for v in videos]
+    results = compute_vessel_channels(*sources, masks=masks, vessel_masks=vessels, **options)
+    assert all(v.read == list(range(1, 7)) for v in sources)
+    assert fills == 3 * 6  # one M2, LF and HF fill per native frame
+    for name in ("artery", "vein"):
+        np.testing.assert_array_equal(results[name].t, expected[name].t)
+        np.testing.assert_array_equal(results[name].beat_duration_s, expected[name].beat_duration_s)
+        for channel, values in expected[name].per_beat.items():
+            np.testing.assert_array_equal(results[name].per_beat[channel], values)
+
+    vein = results["vein"].per_beat
+    assert vein["sigma"].shape == (97, 2, 2, 1)
+    # First beat starts at frame 1. Its M2 scale is twice the base value.
+    np.testing.assert_allclose(vein["sigma"][0, 0, 0, 0], np.sqrt(2 * (16 * 2 + 25 * 3) / 5))
+    np.testing.assert_allclose(vein["sigma_I"][0, 0, 0, 0], np.sqrt(2 * (9 * 2 + 16) / 3))
+    np.testing.assert_allclose(vein["R"][:, :, 0, 0], 3.)
+    np.testing.assert_allclose(vein["R_I"][:, :, 0, 0], 6.)
+    np.testing.assert_allclose(vein["sigma_bkg"], 2.)
+    np.testing.assert_allclose(vein["R_bkg"], 2.5)
+    for key in ("sigma_I", "R_I"):
+        assert np.isnan(vein[key][:, :, 1, 0]).all()  # unilateral segment
+    assert np.isfinite(vein["sigma"][:, :, 1, 0]).all()
+
+
+def test_vessel_grids_validate_ownership_and_exclude_unsampled_classes_from_background():
+    videos, masks, vessels, options = _two_vessels()
+    with pytest.raises(ValueError, match="native vessel mask"):
+        compute_vessel_channels(*videos, masks=masks, vessel_masks={"artery": vessels["artery"]}, **options)
+    with pytest.raises(ValueError, match="inside the vein mask"):
+        compute_vessel_channels(*videos, masks={"vein": masks["artery"]}, vessel_masks=vessels, **options)
+    only_vein = compute_vessel_channels(*videos, masks={"vein": masks["vein"]}, vessel_masks=vessels, **options)
+    assert set(only_vein) == {"vein"}
+    np.testing.assert_allclose(only_vein["vein"].per_beat["R_bkg"], 2.5)
+    options["background_mask"] = vessels["vein"]
+    with pytest.raises(ValueError, match="entire artery mask"):
+        compute_vessel_channels(*videos, masks={"vein": masks["vein"]}, vessel_masks=vessels, **options)

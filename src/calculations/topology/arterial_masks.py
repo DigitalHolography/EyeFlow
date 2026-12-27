@@ -1,4 +1,4 @@
-"""Native arterial lumen and two-sided intraluminal sampling supports."""
+"""Native retinal vessel lumen and two-sided intraluminal sampling supports."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ SUBPIXELS_PER_AXIS = 10
 
 
 @dataclass(frozen=True)
-class ArterialMasks:
+class VesselMasks:
     """Sparse native supports in public (branch, radius) order.
 
     Each entry holds 1-D C-order indices into the original (y, x) frame.
@@ -57,7 +57,11 @@ class ArterialMasks:
         return combined
 
 
-def _wall_coverage(artery: np.ndarray, radius_px: float) -> np.ndarray:
+# Single-class API retained for callers of the arterial export.
+ArterialMasks = VesselMasks
+
+
+def _wall_coverage(vessel: np.ndarray, radius_px: float) -> np.ndarray:
     """Area removed by disk erosion of a union of native pixel squares.
 
     Sample 10×10 centers per pixel. At each center the disk must fit inside
@@ -73,22 +77,22 @@ def _wall_coverage(artery: np.ndarray, radius_px: float) -> np.ndarray:
     footprints, counts = np.unique(
         disks.reshape(-1, offsets.size, offsets.size), axis=0, return_counts=True,
     )
-    removed = np.zeros(artery.shape, dtype=np.float32)
+    removed = np.zeros(vessel.shape, dtype=np.float32)
     for footprint, count in zip(footprints, counts):
         # The field boundary is not an observed vessel wall.
-        retained = ndi.binary_erosion(artery, structure=footprint, border_value=1)
-        removed[artery & ~retained] += count
+        retained = ndi.binary_erosion(vessel, structure=footprint, border_value=1)
+        removed[vessel & ~retained] += count
     return removed / SUBPIXELS_PER_AXIS ** 2
 
 
-def _wall_labels(artery: np.ndarray, labels: np.ndarray) -> np.ndarray:
-    """Recover the exterior arterial pixel layer cleared by branch watershed.
+def _wall_labels(vessel: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Recover the exterior vessel pixel layer cleared by branch watershed.
 
     Keep the RV labels intact. For I only, assign an unlabeled boundary
-    pixel if all adjacent labeled arterial pixels agree on the branch.
-    Never grow through a branch split, across a gap, or outside the artery.
+    pixel if all adjacent labeled vessel pixels agree on the branch.
+    Never grow through a branch split, across a gap, or outside the vessel.
     """
-    rim = artery & (labels == 0) & ~ndi.binary_erosion(artery, border_value=1)
+    rim = vessel & (labels == 0) & ~ndi.binary_erosion(vessel, border_value=1)
     highest = ndi.maximum_filter(labels, size=3)
     lowest = ndi.minimum_filter(np.where(labels > 0, labels, np.inf), size=3)
     return np.where(rim & (highest == lowest), highest, labels)
@@ -96,7 +100,7 @@ def _wall_labels(artery: np.ndarray, labels: np.ndarray) -> np.ndarray:
 
 def _wall_sides(
     candidates: np.ndarray,
-    artery: np.ndarray,
+    vessel: np.ndarray,
     core: np.ndarray,
     labels: np.ndarray,
     branch_id: int,
@@ -112,8 +116,8 @@ def _wall_sides(
     theta = np.deg2rad(rotation_degrees)
     right_xy = np.array([np.cos(theta), np.sin(theta)])
     offsets = np.rint(np.arange(1, reach + 1)[:, None] * right_xy).astype(np.intp)
-    y, x = np.unravel_index(candidates, artery.shape)
-    height, width = artery.shape
+    y, x = np.unravel_index(candidates, vessel.shape)
+    height, width = vessel.shape
 
     def trace(sign: int) -> tuple[np.ndarray, np.ndarray]:
         """Trace to the first exit, ignoring any unobserved out-of-frame edge."""
@@ -125,7 +129,7 @@ def _wall_sides(
             active &= (yy >= 0) & (yy < height) & (xx >= 0) & (xx < width)
             inside = np.flatnonzero(active)
             coords = yy[inside], xx[inside]
-            exits[inside] = ~artery[coords]
+            exits[inside] = ~vessel[coords]
             same_branch = labels[coords] == branch_id
             active[inside] &= ~exits[inside] & same_branch
             reaches_core[inside] |= core[coords] & same_branch
@@ -137,14 +141,14 @@ def _wall_sides(
     return candidates[left_exit & right_core], candidates[right_exit & left_core]
 
 
-def build_arterial_masks(
+def build_vessel_masks(
     topology: SegmentTopology,
-    artery_mask: np.ndarray,
+    vessel_mask: np.ndarray,
     rotation_degrees: np.ndarray,
     *,
     radius_px: float = WALL_RADIUS_PX,
-) -> ArterialMasks:
-    """Intersect the full arterial lumen and its inner edge with each segment.
+) -> VesselMasks:
+    """Intersect one vessel class's native lumen and its inner edge with each segment.
 
     RV uses the branch labels and complete annuli used by SegmentMaskArea.
     Erode before clipping to a branch or annulus so their cuts cannot become
@@ -155,15 +159,15 @@ def build_arterial_masks(
     if (isinstance(radius_px, bool) or not isinstance(radius_px, Real)
             or not np.isfinite(radius_px) or radius_px <= 0):
         raise ValueError("radius_px must be finite and positive.")
-    artery = np.asarray(artery_mask, dtype=bool)
+    vessel = np.asarray(vessel_mask, dtype=bool)
     labels = np.asarray(topology.labels)
     annuli = np.asarray(topology.annulus_masks, dtype=bool)
     branches = np.asarray(topology.branch_ids)
     rotations = np.asarray(rotation_degrees, dtype=float)
-    if artery.ndim != 2 or artery.shape != labels.shape:
-        raise ValueError("artery_mask must match the native (y, x) label image.")
-    if annuli.ndim != 3 or annuli.shape[1:] != artery.shape:
-        raise ValueError("annulus_masks must have shape (radius, y, x) matching artery_mask.")
+    if vessel.ndim != 2 or vessel.shape != labels.shape:
+        raise ValueError("vessel_mask must match the native (y, x) label image.")
+    if annuli.ndim != 3 or annuli.shape[1:] != vessel.shape:
+        raise ValueError("annulus_masks must have shape (radius, y, x) matching vessel_mask.")
     if (branches.ndim != 1 or branches.dtype.kind not in "iu" or np.any(branches <= 0)
             or np.unique(branches).size != branches.size):
         raise ValueError("branch_ids must be distinct positive integers.")
@@ -174,19 +178,30 @@ def build_arterial_masks(
     rv = np.empty(shape, dtype=object)
     left = np.empty(shape, dtype=object)
     right = np.empty(shape, dtype=object)
-    coverage = _wall_coverage(artery, radius_px)
-    core = artery & (coverage == 0)
-    wall_labels = _wall_labels(artery, labels)
+    coverage = _wall_coverage(vessel, radius_px)
+    core = vessel & (coverage == 0)
+    wall_labels = _wall_labels(vessel, labels)
     # Include partial pixels on diagonal edges when tracing to an intact core.
     reach = int(np.ceil(radius_px + np.sqrt(2)))
     for k, branch_id in enumerate(branches):
-        branch = np.flatnonzero(artery & (labels == branch_id))
+        branch = np.flatnonzero(vessel & (labels == branch_id))
         edge = np.flatnonzero((coverage > 0) & (wall_labels == branch_id))
         for r, annulus in enumerate(annuli):
             rv[k, r] = branch[annulus.ravel()[branch]]
             candidates = edge[annulus.ravel()[edge]] if rv[k, r].size else edge[:0]
             left[k, r], right[k, r] = _wall_sides(
-                candidates, artery, core, wall_labels, int(branch_id),
+                candidates, vessel, core, wall_labels, int(branch_id),
                 rotations[r, k], reach,
             )
-    return ArterialMasks(rv, left, right, coverage, float(radius_px))
+    return VesselMasks(rv, left, right, coverage, float(radius_px))
+
+
+def build_arterial_masks(
+    topology: SegmentTopology,
+    artery_mask: np.ndarray,
+    rotation_degrees: np.ndarray,
+    *,
+    radius_px: float = WALL_RADIUS_PX,
+) -> VesselMasks:
+    """Build the arterial grid with the same geometry used for veins."""
+    return build_vessel_masks(topology, artery_mask, rotation_degrees, radius_px=radius_px)

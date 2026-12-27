@@ -16,6 +16,7 @@ from input_output.runs.layout import HoloRunLayout
 from input_output.schema import EyeFlowOutputPaths, HolodopplerSource
 from input_output.schema.arterial_inputs import CHANNEL_UNITS
 from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH, DV_VEIN_MASK_PATH
+from input_output.schema.provenance import read_dataset_attrs
 from pipeline_engine.execution.run_service import resolve_run_spec
 from pipeline_engine.execution.runtime import run_pipelines_to_output
 from pipeline_engine.planning.dag import PipelineDAG
@@ -40,13 +41,14 @@ def _recording(tmp_path: Path, centers=(23, 86, 154, 222)) -> HoloRunLayout:
     artery = np.zeros(shape, dtype=bool)
     artery[28:37, 24:76] = True
     vein = np.zeros_like(artery)
-    vein[43:47, 21:73] = True
+    vein[43:52, 21:73] = True
     disc = np.zeros_like(artery)
     disc[27:38, 11:22] = True
     frames = np.arange(245)
     pulse = np.exp(-0.5 * ((frames[:, None] - centers) / 5) ** 2).sum(axis=1)
     constant = np.ones((frames.size, *shape), dtype=np.float32)
     width = 8.0 * constant
+    width[:, vein] = 9
     width[:, artery] = (10 + 3 * pulse)[:, None]
     with h5py.File(hd_path, "w") as hd:
         hd["HD_parameters"] = json.dumps(SETTINGS)
@@ -54,6 +56,7 @@ def _recording(tmp_path: Path, centers=(23, 86, 154, 222)) -> HoloRunLayout:
         hd["moment2"] = (1000 * width) ** 2
         hd[LOW] = constant
         high = 2 * constant
+        high[:, vein] = 3
         high[:, artery] = (4 + pulse)[:, None]
         hd[HIGH] = high
         # The velocity workflow may use extrema. The HDR study must not.
@@ -64,6 +67,45 @@ def _recording(tmp_path: Path, centers=(23, 86, 154, 222)) -> HoloRunLayout:
         dv[DV_VEIN_MASK_PATH] = vein
         dv["segmentation/OpticDisc/mask"] = disc
     return layout
+
+
+def _check_vessel(output, layout, vessel, reference):
+    path = f"Velocity/PerBeat/Segments/Raw/{vessel.capitalize()}"
+    moments = output[f"ProcessingMoments/{path}"]
+    bands = output[f"ProcessingBandRatio/{path}"]
+    assert set(moments) & set(CHANNEL_UNITS) == {"sigma", "sigma_I", "sigma_bkg"}
+    assert set(bands) & set(CHANNEL_UNITS) == {"R", "R_I", "R_bkg"}
+    for key in ("t", "beat_duration_s", "beat_start_frame", "beat_stop_frame", "native_branch_labels",
+                "valid_segments", "wall_mask", "lumen_mask", "branch_ids", "radius_ids"):
+        np.testing.assert_array_equal(moments[key][()], bands[key][()])
+    shape = moments["sigma"].shape
+    assert shape[:2] == (97, 3)
+    for key, unit in CHANNEL_UNITS.items():
+        ds = (moments if key.startswith("sigma") else bands)[key]
+        assert ds.shape == shape and ds.dtype == np.float32
+        attrs = read_dataset_attrs(ds)
+        assert attrs["unit"] == unit and attrs["vessel"] == vessel
+        assert list(attrs["dimDesc"]) == list("tbkr")
+        assert not attrs["velocity_conversion_applied"]
+        assert "velocity_unit" not in attrs and "velocity_conversion_coefficient" not in attrs
+    assert moments["wall_radius_px"].attrs["reference_edge"] == reference
+    qc = moments["wall_mask"]
+    assert qc.attrs["source"] == f"/ImageFeatures/{vessel.capitalize()}/Mask/value"
+    assert set(np.unique(qc[()])) == {0, 1}
+    native = qc[()].T[::-1].astype(bool)
+    with h5py.File(layout.dv_h5) as dv:
+        assert not np.any(native & ~dv[reference][()])
+    png_root = layout.ef_dir / "png"
+    with Image.open(png_root / "masks" / f"scan_sampled_inner_neighborhood_{vessel}.png") as image:
+        np.testing.assert_array_equal(np.asarray(image), native.astype(np.uint8) * 255)
+    for method in ("moments", "bandratio"):
+        name = f"scan_seg_map_bkg_inner_neighborhood_{method}_{vessel}.png"
+        with Image.open(png_root / method / name) as image:
+            green = np.all(np.asarray(image.convert("RGB")) == (0, 255, 0), axis=-1)
+        y, x = [((np.arange(n) + 0.5) * size / n).astype(int)
+                for n, size in zip(native.shape, green.shape, strict=True)]
+        np.testing.assert_array_equal(green[np.ix_(y, x)], native)
+    return moments, bands
 
 
 def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_service):
@@ -86,14 +128,19 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
     )
     schema = EyeFlowOutputPaths.active()
     with h5py.File(path) as output:
-        result = output[schema.arterial_channels_root]
+        assert "Processing/ArterialChannels" not in output
+        result, ratios = _check_vessel(output, layout, "artery", DV_ARTERY_MASK_PATH)
+        vein, vein_ratios = _check_vessel(output, layout, "vein", DV_VEIN_MASK_PATH)
+        for key in ("t", "beat_duration_s", "beat_start_frame", "beat_stop_frame"):
+            np.testing.assert_array_equal(result[key][()], vein[key][()])
+        assert not (vein["wall_mask"][()] & result["wall_mask"][()]).any()
+        venous = vein["valid_segments"][()].astype(bool)
+        assert venous.any()
+        for name, value in (("sigma", 9), ("sigma_I", 9), ("sigma_bkg", 8)):
+            np.testing.assert_allclose(vein[name][()][:, :, venous], value, atol=1e-5)
+        for name, value in (("R", 3), ("R_I", 3), ("R_bkg", 2)):
+            np.testing.assert_allclose(vein_ratios[name][()][:, :, venous], value, atol=1e-5)
         shape = result["sigma"].shape
-        assert shape[:2] == (97, 3)
-        for key, unit in CHANNEL_UNITS.items():
-            ds = result[key]
-            assert ds.shape == shape
-            assert ds.attrs["unit"] == unit
-            assert list(ds.attrs["dimDesc"]) == list("tbkr")
         assert "upstroke" in result["beat_start_frame"].attrs["timing"]
         assert result["beat_start_frame"].attrs["detector_lowpass_hz"] == 15
         assert result["fft_size"][()] == 256
@@ -130,19 +177,6 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
             assert qc.attrs[attr] == outer.attrs[attr]
         assert set(np.unique(qc[()])) == {0, 1}
         np.testing.assert_array_equal(qc[50, 26:37], expected_strip)
-        native = qc[()].T[::-1].astype(bool)
-        with h5py.File(layout.dv_h5) as dv:
-            assert not np.any(native & ~dv[DV_ARTERY_MASK_PATH][()])
-        png_root = layout.ef_dir / "png"
-        with Image.open(png_root / "masks" / "scan_sampled_inner_neighborhood_artery.png") as image:
-            np.testing.assert_array_equal(np.asarray(image), native.astype(np.uint8) * 255)
-        for method in ("moments", "bandratio"):
-            name = f"scan_seg_map_bkg_inner_neighborhood_{method}_artery.png"
-            with Image.open(png_root / method / name) as image:
-                green = np.all(np.asarray(image.convert("RGB")) == (0, 255, 0), axis=-1)
-            y, x = [((np.arange(n) + 0.5) * size / n).astype(int)
-                    for n, size in zip(native.shape, green.shape, strict=True)]
-            np.testing.assert_array_equal(green[np.ix_(y, x)], native)
         # This annulus samples three pixels in each of the four rows.
         straight = valid & np.isclose(result["segment_center_x_px"][()], 46)
         assert straight.any()
@@ -151,11 +185,11 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
         expected = np.sqrt((36 + result["sigma"][()][:, :, straight] ** 2) / 2)
         np.testing.assert_allclose(result["sigma_I"][()][:, :, straight], expected, rtol=1e-6)
         np.testing.assert_allclose(result["sigma_bkg"][()][:, :, valid], 8)
-        np.testing.assert_allclose(result["R_bkg"][()][:, :, valid], 2)
-        ratio = result["R"][()][:, :, valid]
+        np.testing.assert_allclose(ratios["R_bkg"][()][:, :, valid], 2)
+        ratio = ratios["R"][()][:, :, valid]
         assert ratio.max() > 4.9 and ratio.min() >= 4
-        expected = (3 + result["R"][()][:, :, straight]) / (2 + 1)
-        np.testing.assert_allclose(result["R_I"][()][:, :, straight], expected, rtol=1e-6)
+        expected = (3 + ratios["R"][()][:, :, straight]) / (2 + 1)
+        np.testing.assert_allclose(ratios["R_I"][()][:, :, straight], expected, rtol=1e-6)
 
 
 @pytest.fixture
@@ -260,10 +294,49 @@ def test_preflight_guards_the_bandratio_only_dependency(tmp_path):
     ).requests[0].hd_h5 == layout.hd_h5
 
 
+@pytest.mark.parametrize("selection, completed, other", [
+    ("doppler_moments", "doppler_moments", "ProcessingBandRatio"),
+    ("bandratio", "frequency_bands", "ProcessingMoments"),
+])
 def test_suspected_missed_beat_keeps_timing_but_marks_all_channels_missing(
-    tmp_path, inline_output_service,
+    tmp_path, inline_output_service, selection, completed, other,
 ):
     layout = _recording(tmp_path, centers=(22, 62, 102, 182, 222))
+    catalog, _ = load_pipeline_catalog()
+    plan = PipelineDAG(catalog).resolve_targets(["arterial_channels"])
+    path = run_pipelines_to_output(
+        output_manager=OutputManager(layout), pipelines=plan.descriptors,
+        target_names=plan.targets, holodoppler_h5=layout.hd_h5, dopplerview_h5=layout.dv_h5,
+        settings=UserSettings(values={"velocity_estimation_method": selection}),
+    )
+    with h5py.File(path) as output:
+        assert list(output.attrs["execution_variants_completed"]) == [completed]
+        assert f"{other}/Velocity/PerBeat/Segments/Raw/ArterySignal" not in output
+        assert "velocity_unit" not in output[other].attrs
+        for vessel in ("Artery", "Vein"):
+            for root, prefix in (("ProcessingMoments", "sigma"), ("ProcessingBandRatio", "R")):
+                result = output[f"{root}/Velocity/PerBeat/Segments/Raw/{vessel}"]
+                np.testing.assert_array_equal(result["suspected_missed_beat"][()], [0, 0, 1, 0])
+                np.testing.assert_allclose(result["beat_duration_s"][()], [.4, .4, .8, .4])
+                for name in (prefix, prefix + "_I", prefix + "_bkg"):
+                    values = result[name][()]
+                    assert np.isnan(values[:, 2]).all()
+                    assert np.isfinite(values[:, [0, 1, 3]]).any(axis=(0, 2, 3)).all()
+
+
+@pytest.mark.parametrize("reason", ["empty_vein", "disc_fallback"])
+def test_missing_venous_geometry_preserves_artery_and_skips_venous_outputs(
+    tmp_path, inline_output_service, reason,
+):
+    layout = _recording(tmp_path)
+    with h5py.File(layout.dv_h5, "r+") as dv:
+        if reason == "empty_vein":
+            dv[DV_VEIN_MASK_PATH][:] = False
+        else:
+            del dv["segmentation/OpticDisc/mask"]
+            # The 1.921 mm fallback disc needs to fit inside this small synthetic image.
+            with h5py.File(layout.hd_h5, "r+") as hd:
+                hd["HD_parameters"][()] = json.dumps({**SETTINGS, "pixel_pitch": [150e-6, 150e-6]})
     catalog, _ = load_pipeline_catalog()
     plan = PipelineDAG(catalog).resolve_targets(["arterial_channels"])
     path = run_pipelines_to_output(
@@ -272,13 +345,11 @@ def test_suspected_missed_beat_keeps_timing_but_marks_all_channels_missing(
         settings=UserSettings(values={"velocity_estimation_method": "doppler_moments"}),
     )
     with h5py.File(path) as output:
-        result = output[EyeFlowOutputPaths.active().arterial_channels_root]
-        np.testing.assert_array_equal(result["suspected_missed_beat"][()], [0, 0, 1, 0])
-        np.testing.assert_allclose(result["beat_duration_s"][()], [.4, .4, .8, .4])
-        for name in CHANNEL_UNITS:
-            values = result[name][()]
-            assert np.isnan(values[:, 2]).all()
-            assert np.isfinite(values[:, [0, 1, 3]]).any(axis=(0, 2, 3)).all()
+        for root, signal in (("ProcessingMoments", "sigma"), ("ProcessingBandRatio", "R")):
+            base = output[f"{root}/Velocity/PerBeat/Segments/Raw"]
+            assert "Vein" not in base
+            assert np.isfinite(base["Artery"][signal][()]).any()
+    assert not list((layout.ef_dir / "png").rglob("*sampled_inner_neighborhood_vein.png"))
 
 
 def test_sampled_wall_mask_unites_overlapping_sides_and_excludes_unilateral_segments():

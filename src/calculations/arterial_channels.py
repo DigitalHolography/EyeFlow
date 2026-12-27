@@ -1,12 +1,16 @@
-"""Beat-resolved arterial powers and their derived, uncorrected segment channels."""
+"""Beat-resolved retinal powers and uncorrected arterial and venous channels."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, vstack
+
+if TYPE_CHECKING:
+    from .topology.arterial_masks import VesselMasks
 
 
 class _Video(Protocol):
@@ -17,12 +21,32 @@ class _Video(Protocol):
 
 
 @dataclass(frozen=True)
-class ArterialChannels:
+class VesselChannels:
     """Signals in (phase, beat, branch, radius) order and their coordinates."""
 
     per_beat: dict[str, np.ndarray]
     t: np.ndarray
     beat_duration_s: np.ndarray
+
+
+ArterialChannels = VesselChannels
+
+
+@dataclass(frozen=True)
+class _Grid:
+    """One vessel class's native supports, including optionally unlabelled rim pixels."""
+
+    rv: np.ndarray
+    inner: np.ndarray
+    weights: np.ndarray | None
+    vessel: np.ndarray | None
+
+
+def _native_mask(name: str, source: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    vessel = np.asarray(source)
+    if vessel.shape != shape or vessel.dtype.kind != "b":
+        raise ValueError(f"{name.capitalize()} mask must be Boolean with native (y, x) shape.")
+    return vessel
 
 
 def _segment_operator(
@@ -130,6 +154,51 @@ def compute_arterial_channels(
     3–9 and 9–18 kHz. Consecutive zero-based pulse onsets bound each beat.
     The next onset anchors interpolation and belongs to the next beat only.
     """
+    if artery_mask is not None:
+        artery_mask = _native_mask("artery", artery_mask, moment0.shape[1:])
+    return _compute_channels(
+        moment0, moment2, low, high,
+        {"artery": _Grid(rv_mask, i_mask, i_weights, artery_mask)},
+        background_mask, cycle_boundaries, dt_seconds, phase_count, chunk_frames,
+    )["artery"]
+
+
+def compute_vessel_channels(
+    moment0: _Video, moment2: _Video, low: _Video, high: _Video, *,
+    masks: Mapping[str, VesselMasks], vessel_masks: Mapping[str, np.ndarray],
+    background_mask: np.ndarray, cycle_boundaries: np.ndarray, dt_seconds: float,
+    phase_count: int = 97, chunk_frames: int = 8,
+) -> dict[str, VesselChannels]:
+    """Measure separate vessel grids on the same beat boundaries in one video pass.
+
+    The native masks include every vessel excluded from background interpolation,
+    even if no segment grid is available for that class. Only the time coordinates
+    and the field and background powers are shared between the sampled grids.
+    """
+    if not masks or masks.keys() - vessel_masks.keys():
+        raise ValueError("Each sampled vessel grid requires its own native vessel mask.")
+    background = np.asarray(background_mask)
+    grids: dict[str, _Grid] = {}
+    for name, source in vessel_masks.items():
+        vessel = _native_mask(name, source, background.shape)
+        if not background[vessel].all():
+            raise ValueError(f"Background interpolation mask must cover the entire {name} mask.")
+        if name in masks:
+            grid = masks[name]
+            if grid.wall_coverage.shape != background.shape:
+                raise ValueError(f"Inner coverage must match the native {name} mask.")
+            grids[name] = _Grid(grid.rv, grid.wall, grid.wall_weights, vessel)
+    return _compute_channels(
+        moment0, moment2, low, high, grids, background, cycle_boundaries,
+        dt_seconds, phase_count, chunk_frames,
+    )
+
+
+def _compute_channels(
+    moment0: _Video, moment2: _Video, low: _Video, high: _Video,
+    grids: Mapping[str, _Grid], background_mask: np.ndarray, cycle_boundaries: np.ndarray,
+    dt_seconds: float, phase_count: int, chunk_frames: int,
+) -> dict[str, VesselChannels]:
     shape = moment0.shape
     if len(shape) != 3 or not all(shape) or any(
         video.shape != shape or video.dtype.kind not in "iuf"
@@ -149,23 +218,39 @@ def compute_arterial_channels(
     mask = np.asarray(background_mask)
     if mask.shape != shape[1:] or mask.dtype.kind != "b":
         raise ValueError("Background mask must be Boolean with native (y, x) shape.")
-    if rv_mask.ndim != 2 or not rv_mask.size or i_mask.shape != rv_mask.shape:
-        raise ValueError("RV and I require matching nonempty (branch, radius) grids.")
-    rv, rv_area = _segment_operator(rv_mask, mask.size)
-    inner, inner_area = _segment_operator(i_mask, mask.size, i_weights)
-    if not mask.ravel()[rv.indices].all():
-        raise ValueError("Background interpolation mask must cover the arterial lumen.")
-    if artery_mask is None:
-        if (inner - inner.multiply(rv)).nnz:
-            raise ValueError("Both inner strips must be inside their arterial segment.")
-    else:
-        artery = np.asarray(artery_mask)
-        if artery.shape != mask.shape or artery.dtype.kind != "b":
-            raise ValueError("Artery mask must be Boolean with native (y, x) shape.")
-        if not (artery.ravel()[rv.indices].all() and artery.ravel()[inner.indices].all()):
-            raise ValueError("Lumen and inner strips must be inside the artery mask.")
-        if not mask.ravel()[inner.indices].all():
-            raise ValueError("Background interpolation mask must cover both inner strips.")
+    # Stack sparse segment rows. The number of branches and radial positions
+    # can differ by vessel type, even when both sets use the same label IDs.
+    lumen_rows: list[tuple[csr_matrix, np.ndarray]] = []
+    wall_rows: list[tuple[csr_matrix, np.ndarray]] = []
+    slices: dict[str, slice] = {}
+    n_segments = 0
+    for name, grid in grids.items():
+        if grid.rv.ndim != 2 or not grid.rv.size or grid.inner.shape != grid.rv.shape:
+            raise ValueError("RV and I require matching nonempty (branch, radius) grids.")
+        rv, rv_area = _segment_operator(grid.rv, mask.size)
+        inner, inner_area = _segment_operator(grid.inner, mask.size, grid.weights)
+        if not mask.ravel()[rv.indices].all() or not mask.ravel()[inner.indices].all():
+            raise ValueError("Background interpolation mask must cover the lumen and both inner strips.")
+        if grid.vessel is None:
+            if (inner - inner.multiply(rv)).nnz:
+                raise ValueError("Both inner strips must be inside their arterial segment.")
+        else:
+            vessel = grid.vessel.ravel()
+            if not (vessel[rv.indices].all() and vessel[inner.indices].all()):
+                raise ValueError(f"Lumen and inner strips must be inside the {name} mask.")
+        lumen_rows.append((rv, rv_area))
+        wall_rows.append((inner, inner_area))
+        slices[name] = slice(n_segments, n_segments + grid.rv.size)
+        n_segments += grid.rv.size
+
+    def stack(rows: list[tuple[csr_matrix, np.ndarray]]) -> tuple[csr_matrix, np.ndarray]:
+        if len(rows) == 1:
+            return rows[0]
+        operators, areas = zip(*rows)
+        return vstack(operators, format="csr"), np.concatenate(areas)
+
+    rv, rv_area = stack(lumen_rows)
+    inner, inner_area = stack(wall_rows)
 
     # Integer arithmetic avoids interpolating an exact sample against a NaN neighbor.
     boundaries = boundaries.astype(np.intp)
@@ -177,7 +262,7 @@ def compute_arterial_channels(
     weights = remainder.ravel() / phase_count
     suffixes = ("", "_bkg", "_I")
     signals = {
-        name + suffix: np.empty((left.size, rv_mask.size), dtype=np.float32)
+        name + suffix: np.empty((left.size, n_segments), dtype=np.float32)
         for name in ("sigma", "R") for suffix in suffixes
     }
 
@@ -189,7 +274,7 @@ def compute_arterial_channels(
         stop = min(start + chunk_frames, int(boundaries[-1]) + 1)
         selection = slice(start, stop)
         field = np.mean(moment0[selection], axis=(1, 2), dtype=np.float64)
-        powers = np.empty((stop - start, 3, 3, rv_mask.size), dtype=np.float64)
+        powers = np.empty((stop - start, 3, 3, n_segments), dtype=np.float64)
         for channel, source in enumerate((moment2, low, high)):
             frames = np.asarray(source[selection])
             powers[:, channel, 0] = _means(rv, rv_area, frames)
@@ -217,11 +302,16 @@ def compute_arterial_channels(
                 signals["R" + suffix][target] = _ratio(ph, pl, sigma=False)
             cursor = target.stop
 
-    return ArterialChannels(
-        per_beat={
-            key: data.reshape(intervals.size, phase_count, *rv_mask.shape).swapaxes(0, 1)
-            for key, data in signals.items()
-        },
-        t=j / phase_count,
-        beat_duration_s=intervals * float(dt_seconds),
-    )
+    phase = j / phase_count
+    durations = intervals * float(dt_seconds)
+    return {
+        name: VesselChannels(
+            per_beat={
+                key: data[:, slices[name]].reshape(intervals.size, phase_count, *grid.rv.shape).swapaxes(0, 1)
+                for key, data in signals.items()
+            },
+            t=phase,
+            beat_duration_s=durations,
+        )
+        for name, grid in grids.items()
+    }

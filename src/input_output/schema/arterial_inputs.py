@@ -17,6 +17,10 @@ CHANNEL_UNITS = {
     "sigma": "kHz", "sigma_bkg": "kHz", "sigma_I": "kHz",
     "R": "1", "R_bkg": "1", "R_I": "1",
 }
+CHANNEL_METHODS = {
+    name: "doppler_moments" if name.startswith("sigma") else "frequency_bands"
+    for name in CHANNEL_UNITS
+}
 BAND_LIMITS_HZ = {
     "moment_band_hz": (6000, 18300),
     "low_band_hz": (3000, 9000),

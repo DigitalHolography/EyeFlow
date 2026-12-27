@@ -1,4 +1,4 @@
-"""Geometry checks for two-sided arterial references on native HD frames."""
+"""Geometry checks for two-sided retinal vessel references on native HD frames."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from calculations.topology import OpticDisc, segment_mask_areas_pixels
-from calculations.topology.arterial_masks import build_arterial_masks
+from calculations.topology.arterial_masks import build_arterial_masks, build_vessel_masks
 from calculations.vessel_segments.sampling import prepare_sampling_plan
 
 
@@ -155,7 +155,7 @@ def test_invalid_erosion_radius(radius: object) -> None:
 def test_wrong_image_and_rotation_axes_are_rejected() -> None:
     artery = np.ones((9, 12), dtype=bool)
     topology = _topology(artery.astype(int), np.zeros((3, 9, 12), dtype=bool))
-    with pytest.raises(ValueError, match="artery_mask"):
+    with pytest.raises(ValueError, match="must match the native"):
         build_arterial_masks(topology, artery.T, np.zeros((3, 1)))
     with pytest.raises(ValueError, match="rotation_degrees"):
         build_arterial_masks(topology, artery, np.zeros((1, 3)))
@@ -188,3 +188,19 @@ def test_ambiguous_unlabeled_rim_pixels_are_excluded():
         y, x = np.unravel_index(mask.wall[k, 0], artery.shape)
         rim = x[np.isin(y, [3, 11])]
         assert rim.size and not np.isin(rim, [9, 10]).any()
+
+
+def test_venous_walls_follow_the_native_vein_mask_and_its_own_rotation():
+    y, x = np.indices((28, 36))
+    artery = (y >= 7) & (y < 14) & (x < 15)
+    vein = (x >= 17) & (x < 26)
+    annulus = (y >= 4) & (y < 24)
+    # Both vessel classes can have branch 1. Watershed omits both rim columns.
+    labels = ((x >= 18) & (x < 25)).astype(int)
+    masks = build_vessel_masks(_topology(labels, annulus[None]), vein, np.array([[0.]]))
+    left = annulus & vein & (x < 19)
+    right = annulus & vein & (x >= 24)
+    np.testing.assert_array_equal(masks.wall_left[0, 0], np.flatnonzero(left))
+    np.testing.assert_array_equal(masks.wall_right[0, 0], np.flatnonzero(right))
+    np.testing.assert_array_equal(masks.sampled_wall_mask, left | right)
+    assert not (masks.sampled_wall_mask & artery).any()

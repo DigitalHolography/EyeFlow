@@ -10,20 +10,23 @@ import h5py
 import numpy as np
 import pytest
 
-from calculations.arterial_channels import ArterialChannels
-from calculations.topology.arterial_masks import ArterialMasks
+from calculations.arterial_channels import VesselChannels
+from calculations.topology.arterial_masks import VesselMasks
 from input_output.arterial_pairs import export_pairs
-from input_output.schema.arterial_inputs import ArterialPowers, CHANNEL_UNITS, WALL_MASK
-from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH
+from input_output.schema.arterial_inputs import ArterialPowers, CHANNEL_METHODS, CHANNEL_UNITS, WALL_MASK
+from input_output.schema.arterial_pairs import LEGACY_ARTERIAL_ROOT
+from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH, DV_VEIN_MASK_PATH
 from input_output.schema.eyeflow_output import EyeFlowOutputPaths
 from input_output.writers.h5 import write_value_dataset
-from pipelines.arterial_channels.outputs import pack_arterial_channels
+from pipelines.arterial_channels.outputs import pack_vessel_channels
 
 
-ROOT = EyeFlowOutputPaths.active().arterial_channels_root
+PATHS = EyeFlowOutputPaths.active()
+ROOT = PATHS.vessel_channels_root("doppler_moments", "artery")
+BAND_ROOT = PATHS.vessel_channels_root("frequency_bands", "artery")
 
 
-def _source(path: Path, exercise: bool, subject: int) -> None:
+def _source(path: Path, exercise: bool, subject: int, *, include_vein: bool = False) -> None:
     beats, branches, radii = (3, 3, 2) if exercise else (2, 2, 3)
     shape = (97, beats, branches, radii)
     with h5py.File(path, "x") as source:
@@ -34,7 +37,7 @@ def _source(path: Path, exercise: bool, subject: int) -> None:
         values += 100000 * subject + 10000 * exercise
         values[15, 1, 0, 1] = np.nan
         times = np.arange(beats + 1) * (75 if exercise else 90)
-        signals = ArterialChannels(
+        signals = VesselChannels(
             {name: values + offset for offset, name in enumerate(CHANNEL_UNITS)},
             np.arange(97) / 97, np.diff(times) / 100,
         )
@@ -48,29 +51,40 @@ def _source(path: Path, exercise: bool, subject: int) -> None:
             coverage.flat[right.flat[i]] = 0.8
         videos = [source.create_dataset(name, shape=(times[-1]+1, *coverage.shape), dtype="f4")
                   for name in ("M0", "M2", "low", "high")]
-        masks = ArterialMasks(rv, left, right, coverage, 2.0)
-        fields = pack_arterial_channels(
-            signals, masks,
-            ArterialPowers(*videos, 0.01, 37000, 256),
-            times, np.zeros(beats, dtype=bool), np.arange(branches) + 10,
+        powers = ArterialPowers(*videos, 0.01, 37000, 256)
+        missed = np.zeros(beats, dtype=bool)
+        fields = pack_vessel_channels(
+            signals, VesselMasks(rv, left, right, coverage, 2.0), powers,
+            times, missed, np.arange(branches) + 10, vessel="artery",
         )
+        if include_vein:
+            # A different (k,r) grid, branch labels and values in the same file.
+            venous = VesselChannels(
+                {k: v.swapaxes(2, 3) + 50000 for k, v in signals.per_beat.items()},
+                signals.t, signals.beat_duration_s,
+            )
+            fields.update(pack_vessel_channels(
+                venous, VesselMasks(rv.T, left.T, right.T, coverage, 2.0), powers,
+                times, missed, np.arange(radii) + 20, vessel="vein",
+            ))
         for name, value in fields.items():
             write_value_dataset(source, name, value)
 
 
-def _pair(folder: Path, number: int = 1) -> dict:
+def _pair(folder: Path, number: int = 1, *, include_vein: bool = False) -> dict:
     rest, post = f"S{number}_rest.h5", f"S{number}_post.h5"
-    _source(folder / rest, False, number)
-    _source(folder / post, True, number)
+    _source(folder / rest, False, number, include_vein=include_vein)
+    _source(folder / post, True, number, include_vein=include_vein)
     return {
         "subject_id": f"S{number}", "B1": rest, "post_squat": post,
         "reviewed": True, "matches": [[0, 1, 2, 0], [1, 2, 0, 1]],
     }
 
 
-def _manifest(folder: Path, *pairs: dict) -> Path:
-    path = folder / "reviewed.json"
-    path.write_text(json.dumps({"subjects": pairs}), encoding="utf-8")
+def _manifest(folder: Path, *pairs: dict, vessel: str | None = None) -> Path:
+    path = folder / f"reviewed-{vessel or 'default'}.json"
+    manifest = {"subjects": pairs} if vessel is None else {"subjects": pairs, "vessel": vessel}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     return path
 
 
@@ -82,6 +96,8 @@ def test_four_subjects_keep_native_beats_and_remap_only_reviewed_segments(tmp_pa
     assert all(path.read_bytes() == original for path, original in sources.items())
     with h5py.File(destination, "r") as cohort:
         assert cohort.attrs["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+        assert cohort.attrs["vessel"] == "artery"
+        assert cohort.attrs["schema"] == "eyeflow_arterial_pairs_v1"
         assert len(cohort["subjects"]) == 4
         for pair in pairs:
             subject = cohort["subjects"][pair["subject_id"]]
@@ -125,7 +141,8 @@ def test_four_subjects_keep_native_beats_and_remap_only_reviewed_segments(tmp_pa
                         expected = np.full((97, beats, 2, 3), np.nan, np.float32)
                         for k, r, kp, rp in pair["matches"]:
                             sk, sr = (k, r) if condition == "B1" else (kp, rp)
-                            expected[:, :, k, r] = original[name][:, :, sk, sr]
+                            root = PATHS.vessel_channels_root(CHANNEL_METHODS[name], "artery")
+                            expected[:, :, k, r] = source[root][name][:, :, sk, sr]
                         np.testing.assert_array_equal(aligned[name], expected)
                         assert aligned[name].attrs["unit"] == unit
                         assert list(aligned[name].attrs["dimDesc"]) == list("tbkr")
@@ -158,9 +175,10 @@ def test_detect_incompatible_measurements(tmp_path: Path, field: str) -> None:
         if field in ("unit", "dimDesc"):
             group["sigma_bkg"].attrs[field] = "invalid"
         elif field == "R_I":
-            del group[field]
+            del post[BAND_ROOT][field]
         elif field == WALL_MASK:
             group[field][0, 0] = 2
+            post[BAND_ROOT][field][0, 0] = 2
         elif field == "pipeline_status":
             post.attrs[field] = json.dumps({"shared": {"arterial_channels": "failed"}})
         elif field == "beat_stop_frame":
@@ -202,12 +220,25 @@ def test_missing_fft_size_rejects_pair(tmp_path: Path) -> None:
         export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
 
 
+def _make_legacy(recording: h5py.File, *, keep_split: bool = False) -> h5py.Group:
+    legacy = recording.create_group(LEGACY_ARTERIAL_ROOT)
+    for name in recording[ROOT]:
+        legacy[name] = recording[ROOT][name]
+    for name in ("R", "R_I", "R_bkg"):
+        legacy[name] = recording[BAND_ROOT][name]
+    if not keep_split:
+        del recording[ROOT], recording[BAND_ROOT]
+        for name in CHANNEL_UNITS:
+            del legacy[name].attrs["vessel"]
+    return legacy
+
+
 def test_pair_with_older_recording_preserves_the_available_mask(tmp_path: Path) -> None:
     pair = _pair(tmp_path)
     with h5py.File(tmp_path / pair["B1"], "r+") as recording:
-        del recording[ROOT][WALL_MASK]
+        del _make_legacy(recording)[WALL_MASK]
     with h5py.File(tmp_path / pair["post_squat"], "r+") as recording:
-        group = recording[ROOT]
+        group = _make_legacy(recording)
         values = group[WALL_MASK][()].astype(bool)
         del group[WALL_MASK]
         group[WALL_MASK] = values
@@ -223,3 +254,92 @@ def test_pair_with_older_recording_preserves_the_available_mask(tmp_path: Path) 
         np.testing.assert_array_equal(mask, values)
         assert mask.attrs["mask_source"] == "artery"
         assert mask.attrs["original_class"] == "bool"
+
+
+def test_separate_artery_and_vein_reviews_of_the_same_recordings(tmp_path: Path) -> None:
+    artery = _pair(tmp_path, include_vein=True)
+    vein = {**artery, "matches": [[2, 1, 1, 2], [1, 0, 0, 2]]}
+    for vessel, pair in (("artery", artery), ("vein", vein)):
+        manifest = _manifest(tmp_path, pair, vessel=vessel)
+        destination = export_pairs(manifest, tmp_path / f"{vessel}.h5")
+        with h5py.File(destination) as result:
+            assert result.attrs["vessel"] == vessel
+            assert result.attrs["schema"] == (
+                "eyeflow_arterial_pairs_v1" if vessel == "artery" else "eyeflow_venous_pairs_v1"
+            )
+            subject = result["subjects/S1"]
+            grid = (2, 3) if vessel == "artery" else (3, 2)
+            assert subject["matched_segments"].shape == grid
+            np.testing.assert_array_equal(subject["matches"], pair["matches"])
+            for condition in ("B1", "post_squat"):
+                aligned = subject[condition]
+                edge = DV_ARTERY_MASK_PATH if vessel == "artery" else DV_VEIN_MASK_PATH
+                assert aligned["wall_radius_px"].attrs["reference_edge"] == edge
+                mask = getattr(PATHS.segmentation, vessel).mask
+                assert aligned[WALL_MASK].attrs["source"] == f"/{mask}"
+                with h5py.File(tmp_path / pair[condition]) as original:
+                    for name, method in CHANNEL_METHODS.items():
+                        group = original[PATHS.vessel_channels_root(method, vessel)]
+                        assert aligned[name].attrs["vessel"] == vessel
+                        for k, r, kp, rp in pair["matches"]:
+                            sk, sr = (k, r) if condition == "B1" else (kp, rp)
+                            np.testing.assert_array_equal(
+                                aligned[name][:, :, k, r], group[name][:, :, sk, sr],
+                            )
+
+
+@pytest.mark.parametrize("field", [
+    "t", "beat_duration_s", "beat_start_frame", "spectral_rate_hz", "branch_ids",
+    "native_branch_labels", "valid_segments", "segment_center_x_px", WALL_MASK,
+])
+def test_split_groups_must_share_identical_coordinates_and_support(tmp_path, field):
+    pair = _pair(tmp_path)
+    with h5py.File(tmp_path / pair["post_squat"], "r+") as recording:
+        group = recording[BAND_ROOT]
+        index = (0,) * group[field].ndim
+        group[field][index] += 1
+    with pytest.raises(ValueError, match=f"disagree on {field}"):
+        export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
+
+
+def test_equal_mask_bytes_with_different_image_origins_are_rejected(tmp_path: Path) -> None:
+    pair = _pair(tmp_path)
+    with h5py.File(tmp_path / pair["B1"], "r+") as recording:
+        recording[BAND_ROOT][WALL_MASK].attrs["image_origin"] = "upper_left"
+    with pytest.raises(ValueError, match="wall_mask.image_origin"):
+        export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
+
+
+@pytest.mark.parametrize("field", ["reference_edge", "source", "vessel"])
+def test_consistently_misidentified_vein_inputs_are_rejected(tmp_path, field):
+    pair = _pair(tmp_path, include_vein=True)
+    for condition in ("B1", "post_squat"):
+        with h5py.File(tmp_path / pair[condition], "r+") as recording:
+            for method in ("doppler_moments", "frequency_bands"):
+                group = recording[PATHS.vessel_channels_root(method, "vein")]
+                if field == "reference_edge":
+                    group["wall_radius_px"].attrs[field] = DV_ARTERY_MASK_PATH
+                elif field == "source":
+                    group[WALL_MASK].attrs[field] = f"/{PATHS.segmentation.artery.mask}"
+                else:
+                    name = "sigma" if method == "doppler_moments" else "R"
+                    group[name].attrs[field] = "artery"
+    with pytest.raises(ValueError, match="vein"):
+        export_pairs(_manifest(tmp_path, pair, vessel="vein"), tmp_path / "pairs.h5")
+
+
+def test_no_fallback_to_artery_for_veins_or_to_legacy_for_partial_split(tmp_path):
+    pair = _pair(tmp_path)
+    with h5py.File(tmp_path / pair["B1"], "r+") as recording:
+        _make_legacy(recording, keep_split=True)
+        del recording[BAND_ROOT]
+    for vessel in ("vein", "artery"):
+        with pytest.raises(ValueError, match=f"Expected {vessel} channels at both"):
+            export_pairs(_manifest(tmp_path, pair, vessel=vessel), tmp_path / "pairs.h5")
+
+
+def test_invalid_vessel_rejected_before_publication(tmp_path):
+    pair = _pair(tmp_path)
+    with pytest.raises(ValueError, match="vessel"):
+        export_pairs(_manifest(tmp_path, pair, vessel="both"), tmp_path / "pairs.h5")
+    assert not (tmp_path / "pairs.h5").exists()

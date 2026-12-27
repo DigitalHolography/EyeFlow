@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .arterial_inputs import BAND_LIMITS_HZ
+from .arterial_inputs import BAND_LIMITS_HZ, WALL_MASK
 
+Vessel = Literal["artery", "vein"]
 SegmentIndex = Annotated[int, Field(ge=0, le=2**63 - 1)]
 Match = tuple[SegmentIndex, SegmentIndex, SegmentIndex, SegmentIndex]
 
@@ -27,10 +28,13 @@ class ReviewedPair(BaseModel):
 class PairManifest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
+    vessel: Vessel = "artery"
     subjects: list[ReviewedPair] = Field(min_length=1)
 
 
 PAIR_SCHEMA = "eyeflow_arterial_pairs_v1"
+VENOUS_PAIR_SCHEMA = "eyeflow_venous_pairs_v1"
+LEGACY_ARTERIAL_ROOT = "Processing/ArterialChannels"
 SUBJECTS = "subjects"
 CONDITIONS = ("B1", "post_squat")
 MATCHES = "matches"
@@ -56,4 +60,10 @@ SHARED_CALIBRATION = (WALL_RADIUS, BACKGROUND, SPECTRAL_RATE, FFT_SIZE)
 BEAT_FIELDS = ("beat_start_frame", "beat_stop_frame", "suspected_missed_beat")
 METADATA = (
     PHASE, DURATIONS, *BAND_LIMITS_HZ, *SHARED_CALIBRATION, *BEAT_FIELDS, FRAME_INTERVAL,
+)
+
+# Only the three signals differ between the moment and band-ratio groups.
+SHARED_FIELDS = (
+    *METADATA, *GRID_IDS, VALID, BRANCH_LABELS, *SEGMENT_FIELDS, WALL_MASK,
+    "lumen_mask", "wall_left_mask", "wall_right_mask", "wall_coverage",
 )

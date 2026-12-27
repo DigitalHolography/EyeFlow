@@ -106,11 +106,13 @@ Timing and pixel-pitch metadata are also required by calibrated products.
 See [data contracts](docs/data-contracts.md) for the main input/output rules;
 `src/input_output/schema/` owns exact paths and aliases.
 
-## Beat-resolved arterial measurements
+## Beat-resolved arterial and venous measurements
 
-Select [arterial_channels](docs/arterial-channels.md) for the six lumen,
-background and inner-wall signals in the HDF5. The [pairing tool](docs/arterial-pairs.md)
-aligns reviewed B1 and post-squat segments while keeping beats separate.
+Select [arterial_channels](docs/arterial-channels.md) to export six measurements
+per vessel class under `Velocity/PerBeat/Segments/Raw/{Artery,Vein}`. Spectral
+widths are in `ProcessingMoments` and power ratios are in `ProcessingBandRatio`.
+The [pairing tool](docs/arterial-pairs.md) aligns reviewed B1 and post-squat
+segments for each class while keeping beats separate.
 
 ## Velocity estimation
 

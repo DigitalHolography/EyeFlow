@@ -5,7 +5,15 @@ from __future__ import annotations
 import h5py
 from input_output.readers.nodes import is_group
 
+from .eyeflow_output import EyeFlowOutputPaths, VELOCITY_WORKFLOW_ROOTS
 
+
+# The raw spectral channels share the segment hierarchy with calibrated velocity.
+# Their local HD sources, units and mask definitions are independent of that calibration.
+_RAW_CHANNEL_ROOTS = tuple(
+    "/" + EyeFlowOutputPaths.active().vessel_channels_root(method, vessel) + "/"
+    for method in VELOCITY_WORKFLOW_ROOTS for vessel in ("artery", "vein")
+)
 INHERITED_PROVENANCE_KEYS_ATTR = "inherited_provenance_keys"
 PROCESSING_SUMMARY_KEYS = frozenset({
     "velocity_estimation_method", "velocity_inpainting_radius", "velocity_unit",
@@ -48,8 +56,9 @@ def inherited_provenance(h5obj: h5py.Group | h5py.Dataset) -> dict[str, object]:
         groups.append(group)
         group = group.parent
     result = {}
+    raw_channels = (h5obj.name + "/").startswith(_RAW_CHANNEL_ROOTS)
     for group in reversed(groups):
-        if group.name.strip("/") in _WORKFLOW_SUMMARY_KEYS:
+        if not raw_channels and group.name.strip("/") in _WORKFLOW_SUMMARY_KEYS:
             result.update({
                 key: group.attrs[key]
                 for key in processing_summary_keys(group.name)

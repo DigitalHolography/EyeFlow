@@ -1,4 +1,4 @@
-"""Selectable, shared input to six-channel arterial reconstruction."""
+"""Beat-resolved spectral widths and power ratios for arteries and veins."""
 
 from pipeline_engine import PipelineContext, StageGraph, pipeline
 from pipeline_engine.context import require_managed_runtime
@@ -8,7 +8,7 @@ from .runner import arterial_channels_graph
 
 @pipeline(
     name="arterial_channels",
-    description="Export six unsmoothed arterial moment and band-ratio channels by beat and segment.",
+    description="Export six raw channels per artery and vein segment at each heartbeat.",
     requires=["numpy", "h5py", "scipy", "skimage", "cv2", "matplotlib", "PIL"],
     dag_requires=["prepared_topology", "velocity_workflows"],
     input_slot="both",

@@ -1,15 +1,37 @@
-# Pair arterial segments at rest and after squats
+# Pair arterial or venous segments at rest and after squats
 
-First generate the [six arterial channels](arterial-channels.md) for each recording.
-For four volunteers this requires eight distinct EyeFlow HDF5 files. The exporter
-reads these files and writes a new, self-contained HDF5. It leaves them unchanged.
+Generate the [six channels](arterial-channels.md) for each recording.
+For four volunteers this requires eight distinct EyeFlow HDF5 files.
+The exporter reads each file without modifying it.
+
+## Choose a vessel class
+
+Use one manifest and one output file per vessel class. Set the top-level
+`vessel` field to `"artery"` or `"vein"`. Omitting the field selects
+`"artery"` for compatibility with earlier manifests. Both exports can use
+the same recordings. Review the two sets of matches independently because
+arteries and veins have different branch and radius grids.
+
+Look in each recording under the following HDF5 groups. Replace `<vessel>`
+with `Artery` or `Vein`.
+
+| Measurements | Recording group |
+|---|---|
+| `sigma`, `sigma_bkg`, `sigma_I` | `/ProcessingMoments/Velocity/PerBeat/Segments/Raw/<vessel>` |
+| `R`, `R_bkg`, `R_I` | `/ProcessingBandRatio/Velocity/PerBeat/Segments/Raw/<vessel>` |
+
+The exporter checks that the two groups agree on beat timing, spectral
+settings, segment coordinates and mask support. It also checks the vessel
+mask references. If both arterial groups are absent, it can read older
+arterial recordings from `/Processing/ArterialChannels`. Vein exports require
+both vein groups.
 
 ## Review the correspondence
 
 For each volunteer, verify the subject, eye, field of view and condition. Follow
-the same artery between branch points on both images. Use the segment centers
+the same vessel between branch points on both images. Use the segment centers
 (`segment_center_x_px`, `segment_center_y_px`, lower-left image origin) and
-`valid_segments` in `Processing/ArterialChannels` to identify the two native
+`valid_segments` in the selected vessel group to identify the two native
 indices for each location. Branch numbering and the radius grid can change
 between recordings. Omit uncertain locations.
 
@@ -20,6 +42,7 @@ maps post-squat segment (2, 0) to B1 segment (0, 1).
 
 ```json
 {
+  "vessel": "artery",
   "subjects": [
     {
       "subject_id": "S01",
@@ -38,10 +61,11 @@ Anatomical identity and condition labels depend on your review. Even identical
 indices need an explicit assignment. Use unique pseudonyms for subjects and
 source filenames. Relative paths start at the manifest directory.
 
-From the EyeFlow source tree, run
+From the EyeFlow source tree, run the command for each reviewed manifest.
 
 ```sh
-PYTHONPATH=src python -m input_output.arterial_pairs reviewed.json paired.h5
+PYTHONPATH=src python -m input_output.arterial_pairs arteries.json paired-arteries.h5
+PYTHONPATH=src python -m input_output.arterial_pairs veins.json paired-veins.h5
 ```
 
 With EyeFlow installed, omit `PYTHONPATH=src`. Choose a new destination outside
@@ -54,9 +78,14 @@ Each pair requires matching spectral sampling rates, FFT sizes, band limits,
 wall radii, reference edges and background dilation radii. Re-export both
 conditions together when moving from an earlier build that omitted the
 `reference_edge` attribute. When EyeFlow records pipeline status, the
-arterial channels pipeline must have succeeded.
+`arterial_channels` pipeline must have succeeded.
 
 ## Read the paired signals
+
+The root attribute `vessel` identifies the selected class. The root
+`schema` is `eyeflow_arterial_pairs_v1` for arteries or
+`eyeflow_venous_pairs_v1` for veins. Each paired file brings the six
+measurements together in each condition.
 
 Under `subjects/S01`, the shared `branch_ids` and `radius_ids` use the B1 grid.
 `matched_segments[k,r]` marks the reviewed locations and `matches` preserves
@@ -77,7 +106,8 @@ For example, read all beats at the first reviewed B1 location.
 ```python
 import h5py
 
-with h5py.File("paired.h5", "r") as file:
+with h5py.File("paired-arteries.h5", "r") as file:
+    assert file.attrs["vessel"] == "artery"
     pair = file["subjects/S01"]
     k, r = pair["matches"][0, :2]
     rest = pair["B1/R"][:, :, k, r]

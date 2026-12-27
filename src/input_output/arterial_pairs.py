@@ -1,4 +1,4 @@
-"""Export reviewed B1 and post-squat arterial signals on each subject's B1 grid."""
+"""Export reviewed B1 and post-squat signals for one vessel class on each subject's B1 grid."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,7 +14,8 @@ import h5py
 import numpy as np
 
 from .schema import arterial_pairs as schema
-from .schema.arterial_inputs import BAND_LIMITS_HZ, CHANNEL_UNITS, WALL_MASK
+from .schema.arterial_inputs import BAND_LIMITS_HZ, CHANNEL_METHODS, CHANNEL_UNITS, WALL_MASK
+from .schema.doppler_view import DV_ARTERY_MASK_PATH, DV_VEIN_MASK_PATH
 from .schema.eyeflow_output import EyeFlowOutputPaths
 from .schema.provenance import read_dataset_attrs
 
@@ -61,24 +63,80 @@ def _validate_timing(group: h5py.Group, samples: int, beats: int) -> None:
             raise ValueError("Beat frames disagree with the recorded timing")
 
 
-def _validate_source(source: h5py.File) -> h5py.Group:
+@dataclass(frozen=True)
+class _Recording:
+    """Two verified groups in a single recording, or one legacy arterial group."""
+
+    moments: h5py.Group
+    bands: h5py.Group
+
+    def channel(self, name: str) -> h5py.Dataset:
+        group = self.moments if CHANNEL_METHODS[name] == "doppler_moments" else self.bands
+        return _dataset(group, name)
+
+
+def _check_mask_reference(group: h5py.Group, vessel: schema.Vessel, *, legacy: bool) -> None:
+    paths = EyeFlowOutputPaths.active().segmentation
+    dv_mask = DV_ARTERY_MASK_PATH if vessel == "artery" else DV_VEIN_MASK_PATH
+    ef_mask = paths.artery.mask if vessel == "artery" else paths.vein.mask
+    fields = ((schema.WALL_RADIUS, "reference_edge", dv_mask), (WALL_MASK, "source", ef_mask))
+    for name, attr, expected in fields:
+        if legacy and name not in group:
+            continue
+        value = read_dataset_attrs(_dataset(group, name)).get(attr)
+        if legacy and value is None:
+            continue
+        if not isinstance(value, str) or value.strip("/") != expected.strip("/"):
+            raise ValueError(f"{group.name}/{name} requires {vessel} {attr} = {expected}")
+
+
+def _recording_groups(source: h5py.File, vessel: schema.Vessel) -> _Recording:
+    paths = EyeFlowOutputPaths.active()
+    moment_path = paths.vessel_channels_root("doppler_moments", vessel)
+    band_path = paths.vessel_channels_root("frequency_bands", vessel)
+    if (vessel == "artery" and moment_path not in source and band_path not in source
+            and schema.LEGACY_ARTERIAL_ROOT in source):
+        group = source[schema.LEGACY_ARTERIAL_ROOT]
+        if not isinstance(group, h5py.Group):
+            raise ValueError("Invalid legacy arterial group")
+        _check_mask_reference(group, vessel, legacy=True)
+        return _Recording(group, group)
+
+    moments, bands = source.get(moment_path), source.get(band_path)
+    if not isinstance(moments, h5py.Group) or not isinstance(bands, h5py.Group):
+        raise ValueError(f"Expected {vessel} channels at both {moment_path} and {band_path}")
+    for group in (moments, bands):
+        _check_mask_reference(group, vessel, legacy=False)
+    for name in schema.SHARED_FIELDS:
+        if name not in moments and name not in bands:
+            continue
+        first, second = _dataset(moments, name), _dataset(bands, name)
+        if not np.array_equal(first[()], second[()], equal_nan=True):
+            raise ValueError(f"{vessel} moments and band ratios disagree on {name}")
+        # Equal samples on different axes or in different units are not aligned.
+        for key in ("dimDesc", "unit", "origin", "image_origin", "y_axis_direction"):
+            if not np.array_equal(first.attrs.get(key), second.attrs.get(key)):
+                raise ValueError(f"{vessel} moments and band ratios disagree on {name}.{key}")
+    return _Recording(moments, bands)
+
+
+def _validate_source(source: h5py.File, vessel: schema.Vessel) -> _Recording:
     if "pipeline_status" in source.attrs:
         raw = source.attrs["pipeline_status"]
         status = json.loads(raw) if isinstance(raw, (str, bytes)) else None
         shared = status.get("shared") if isinstance(status, dict) else None
         if not isinstance(shared, dict) or shared.get("arterial_channels") != "succeeded":
             raise ValueError(f"{source.filename} has no successful arterial_channels status")
-    root = EyeFlowOutputPaths.active().arterial_channels_root
-    group = source.get(root)
-    if not isinstance(group, h5py.Group):
-        raise ValueError(f"Missing arterial data at {root}")
-
-    shape = _dataset(group, next(iter(CHANNEL_UNITS))).shape
+    recording = _recording_groups(source, vessel)
+    group = recording.moments
+    shape = recording.channel("sigma").shape
     if not shape or len(shape) != 4 or min(shape) < 1:
-        raise ValueError("Expected nonempty arterial channels with axes (t,b,k,r)")
+        raise ValueError("Expected nonempty vessel channels with axes (t,b,k,r)")
     for name, unit in CHANNEL_UNITS.items():
-        channel = _dataset(group, name)
+        channel = recording.channel(name)
         attrs = read_dataset_attrs(channel)
+        if attrs.get("vessel", vessel) != vessel:
+            raise ValueError(f"{channel.name} does not contain {vessel} signals")
         axes = np.asarray(attrs.get("dimDesc", ())).astype(str).reshape(-1).tolist()
         units = np.asarray(attrs.get("unit", ())).astype(str).reshape(-1).tolist()
         if channel.shape != shape or channel.dtype.kind != "f":
@@ -100,7 +158,7 @@ def _validate_source(source: h5py.File) -> h5py.Group:
     for name in schema.SEGMENT_FIELDS:
         if name in group and _dataset(group, name).shape != shape[2:]:
             raise ValueError(f"{name} must use axes (k,r)")
-    return group
+    return recording
 
 
 def _validate_assignments(group: h5py.Group, indices: np.ndarray) -> None:
@@ -142,12 +200,13 @@ def _copy_wall_mask(source: h5py.Group, output: h5py.Group) -> None:
 
 
 def _write_condition(
-    source: h5py.Group,
+    recording: _Recording,
     output: h5py.Group,
     grid: tuple[int, int],
     target_indices: np.ndarray,
     source_indices: np.ndarray,
 ) -> None:
+    source = recording.moments
     output.attrs["source_filename"] = Path(source.file.filename).name
     _copy_metadata(source, output, schema.METADATA)
     _copy_wall_mask(source, output)
@@ -156,7 +215,7 @@ def _write_condition(
         (*schema.GRID_IDS, schema.VALID, schema.BRANCH_LABELS, *schema.SEGMENT_FIELDS),
     )
     for name in CHANNEL_UNITS:
-        channel = source[name]
+        channel = recording.channel(name)
         t, b = channel.shape[:2]
         aligned = output.create_dataset(
             name, shape=(t, b, *grid), dtype=channel.dtype, fillvalue=np.nan,
@@ -168,11 +227,13 @@ def _write_condition(
 
 
 def _write_pair(
-    output: h5py.Group, pair: schema.ReviewedPair, rest_path: Path, post_path: Path
+    output: h5py.Group, pair: schema.ReviewedPair, rest_path: Path, post_path: Path,
+    vessel: schema.Vessel,
 ) -> None:
     with h5py.File(rest_path, "r") as rest_file, h5py.File(post_path, "r") as post_file:
-        rest = _validate_source(rest_file)
-        post = _validate_source(post_file)
+        baseline_recording = _validate_source(rest_file, vessel)
+        exercise_recording = _validate_source(post_file, vessel)
+        rest, post = baseline_recording.moments, exercise_recording.moments
         # Equal spectral sampling rates and FFT lengths imply identical absolute frequency bins.
         for name in (schema.PHASE, *schema.SHARED_CALIBRATION):
             if not np.array_equal(rest[name][()], post[name][()]):
@@ -182,7 +243,7 @@ def _write_pair(
         rest_edge = read_dataset_attrs(rest[schema.WALL_RADIUS]).get("reference_edge")
         post_edge = read_dataset_attrs(post[schema.WALL_RADIUS]).get("reference_edge")
         if rest_edge != post_edge:
-            raise ValueError("B1 and post_squat use different arterial mask edges")
+            raise ValueError("B1 and post_squat use different vessel mask edges")
         matches = np.asarray(pair.matches, dtype=np.int64)
         baseline = matches[:, :2]
         exercise = matches[:, 2:]
@@ -197,7 +258,10 @@ def _write_pair(
         matched = np.zeros(rest[schema.VALID].shape, dtype=bool)
         matched[tuple(baseline.T)] = True
         subject.create_dataset(schema.MATCHED, data=matched).attrs["dimDesc"] = ["k", "r"]
-        conditions = zip(schema.CONDITIONS, (rest, post), (baseline, exercise), strict=True)
+        conditions = zip(
+            schema.CONDITIONS, (baseline_recording, exercise_recording), (baseline, exercise),
+            strict=True,
+        )
         for condition, source, indices in conditions:
             target = subject.create_group(condition)
             _write_condition(source, target, matched.shape, baseline, indices)
@@ -213,7 +277,10 @@ def export_pairs(manifest: Path, destination: Path) -> Path:
     with TemporaryDirectory(dir=destination.parent) as directory:
         staged = Path(directory) / "pairs.h5"
         with h5py.File(staged, "x") as output:
-            output.attrs["schema"] = schema.PAIR_SCHEMA
+            output.attrs["vessel"] = cohort.vessel
+            output.attrs["schema"] = (
+                schema.PAIR_SCHEMA if cohort.vessel == "artery" else schema.VENOUS_PAIR_SCHEMA
+            )
             output.attrs["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
             subjects = output.create_group(schema.SUBJECTS)
             for pair in cohort.subjects:
@@ -230,7 +297,7 @@ def export_pairs(manifest: Path, destination: Path) -> Path:
                         raise ValueError(f"Reused acquisition {path}")
                     used.add(key)
                 try:
-                    _write_pair(subjects, pair, rest, post)
+                    _write_pair(subjects, pair, rest, post, cohort.vessel)
                 except ValueError as exc:
                     raise ValueError(f"{pair.subject_id}: {exc}") from exc
         # POSIX rename can overwrite an existing destination. Windows rename fails safely.

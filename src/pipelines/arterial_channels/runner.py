@@ -6,15 +6,16 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from calculations.arterial_channels import compute_arterial_channels
-from calculations.topology.arterial_masks import build_arterial_masks
+from calculations.arterial_channels import compute_vessel_channels
+from calculations.topology.arterial_masks import build_vessel_masks
 from calculations.topology.morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX, dilate_background_mask
 from input_output.schema.eyeflow_output import VELOCITY_WORKFLOW_FOLDERS
 from pipeline_engine import InputAccess, InputUse, PipelineContext, ProductSpec, StageGraph, StageSpec
 from pipelines.topology_core.runner import prepared_topologies
 from pipelines.velocity import velocity_workflows
+from utils.logger import Logger
 
-from .outputs import pack_arterial_channels
+from .outputs import pack_vessel_channels
 
 
 def _measure(ctx: PipelineContext) -> None:
@@ -24,7 +25,7 @@ def _measure(ctx: PipelineContext) -> None:
     workflows = velocity_workflows(ctx)
     timing = workflows.moments or workflows.bandratio
     if timing is None or timing.cardiac_cycle_source != "artery":
-        raise ValueError("Arterial channels require at least two detected arterial upstrokes.")
+        raise ValueError("Beat-resolved channels require at least two detected arterial upstrokes.")
     if not np.isclose(timing.dt_seconds, powers.frame_interval_s):
         raise ValueError("Arterial phase timing disagrees with the HD frame interval.")
     if timing.cardiac_cycle.systole.signal_filtered.shape != (powers.moment0.shape[0],):
@@ -33,30 +34,46 @@ def _measure(ctx: PipelineContext) -> None:
     gaps = timing.cardiac_cycle.systole.suspected_missed_beat_gaps
     missed = np.isin(boundaries[:-1], [gap.start_index for gap in gaps])
 
-    plan = prepared_topologies(ctx)["artery"]
+    plans = prepared_topologies(ctx)
     shape = powers.moment0.shape[1:]
     segmentation, _, _ = ctx.inputs.dv.as_dopplerview().calibrated_segmentation(hd, shape)
     vessels = segmentation.vessels
-    masks = build_arterial_masks(plan.native, vessels.artery, plan.rotation_degrees)
-    if not any(indices.size for indices in masks.rv.flat):
-        raise ValueError("The arterial topology has no sampled lumen segments.")
-    # Keep both vessel classes out of the surrounding power estimates, even
-    # when the vein measurement itself was disabled by the optic-disc fallback.
-    background = dilate_background_mask(vessels.artery | vessels.vein,
-                                        DEFAULT_BACKGROUND_MASK_RADIUS_PX)
-    signals = compute_arterial_channels(
-        *powers.videos, rv_mask=masks.rv, i_mask=masks.wall, i_weights=masks.wall_weights,
-        artery_mask=vessels.artery, background_mask=background,
+    native = {"artery": vessels.artery, "vein": vessels.vein}
+    masks = {}
+    for vessel, mask in native.items():
+        plan = plans[vessel]
+        if vessel == "vein" and segmentation.optic_disc.is_fallback:
+            Logger.log_warning("Skipping venous channels because the optic disc is unavailable.")
+            continue
+        support = build_vessel_masks(plan.native, mask, plan.rotation_degrees)
+        if not any(indices.size for indices in support.rv.flat):
+            if vessel == "artery":
+                raise ValueError("The arterial topology has no sampled lumen segments.")
+            Logger.log_warning("Skipping venous channels because no vein segments were sampled.")
+            continue
+        masks[vessel] = support
+
+    # Always exclude both vessel classes, including veins disabled by disc fallback.
+    background = dilate_background_mask(
+        vessels.artery | vessels.vein, DEFAULT_BACKGROUND_MASK_RADIUS_PX,
+    )
+    signals = compute_vessel_channels(
+        *powers.videos, masks=masks, vessel_masks=native, background_mask=background,
         cycle_boundaries=boundaries, dt_seconds=powers.frame_interval_s,
     )
-    # A suspected missed onset cannot safely be treated as one long heartbeat.
-    # Preserve the measured interval and position for review without inventing beats.
-    for values in signals.per_beat.values():
-        values[:, missed] = np.nan
-    ctx.dag.handoff("channels", pack_arterial_channels(
-        signals, masks, powers, boundaries, missed, plan.native.branch_ids,
-    ))
-    ctx.dag.handoff("wall_support", (vessels.artery, masks.sampled_wall_mask))
+    channels = {}
+    wall_support = {}
+    for vessel, measurements in signals.items():
+        # Keep the same missed intervals in both vessels without inventing beats.
+        for values in measurements.per_beat.values():
+            values[:, missed] = np.nan
+        channels.update(pack_vessel_channels(
+            measurements, masks[vessel], powers, boundaries, missed,
+            plans[vessel].native.branch_ids, vessel=vessel,
+        ))
+        wall_support[vessel] = native[vessel], masks[vessel].sampled_wall_mask
+    ctx.dag.handoff("channels", channels)
+    ctx.dag.handoff("wall_support", wall_support)
 
 
 def _wall_figures(ctx: PipelineContext) -> None:
@@ -70,24 +87,25 @@ def _wall_figures(ctx: PipelineContext) -> None:
     )
     from pipelines.velocity_analysis.runner import _moment0ff_background
 
-    artery, inner = ctx.dag.require("wall_support")
-    ctx.output.write_png(inner, "masks/sampled_inner_neighborhood_artery.png")
-    background = _moment0ff_background(ctx, artery.shape)
+    support = ctx.dag.require("wall_support")
+    for vessel, (_, inner) in support.items():
+        ctx.output.write_png(inner, f"masks/sampled_inner_neighborhood_{vessel}.png")
+    background = _moment0ff_background(ctx, support["artery"][0].shape)
     workflows = velocity_workflows(ctx)
     for method, result in (("doppler_moments", workflows.moments), ("frequency_bands", workflows.bandratio)):
         if result is None:
             continue
         workflow = VELOCITY_WORKFLOW_FOLDERS[method]
         maps = result.maps
-        manager = ctx.output.manager.for_artifact_namespace(workflow, suffix=f"{workflow}_artery")
-        _mask_background_map(
-            FigureArtifactWriter(manager),
-            display_frequency(maps.frms_average) if background is None else background,
-            artery, "seg_map_bkg_inner_neighborhood.png",
-            cmap=_matlab_vessel_colormap("artery"),
-            values=_velocity_gradient_values(display_velocity(maps.velocity_average_masked), maps.section_mask),
-            borderless=True, neighborhood=inner,
-        )
+        base = display_frequency(maps.frms_average) if background is None else background
+        values = _velocity_gradient_values(display_velocity(maps.velocity_average_masked), maps.section_mask)
+        for vessel, (mask, inner) in support.items():
+            manager = ctx.output.manager.for_artifact_namespace(workflow, suffix=f"{workflow}_{vessel}")
+            _mask_background_map(
+                FigureArtifactWriter(manager), base, mask, "seg_map_bkg_inner_neighborhood.png",
+                cmap=_matlab_vessel_colormap(vessel), values=values,
+                borderless=True, neighborhood=inner,
+            )
 
 
 def arterial_channels_graph(*, options: Iterable[str] = ()) -> StageGraph:

@@ -1,16 +1,41 @@
-# Beat-resolved arterial channels
+# Beat-resolved channels for arteries and veins
 
-Select `arterial_channels` in the pipeline library to write six raw arterial
-signals once per acquisition to `/Processing/ArterialChannels` in the EyeFlow HDF5.
-The pipeline is off by default. EyeFlow resolves the topology and velocity
-dependencies automatically. Those dependencies provide geometry and timing.
-Use the default velocity setting (`both`) or select `doppler_moments`. With
-`bandratio` alone, the velocity reader must also recognize a usable band pair.
+Select `arterial_channels` in the pipeline library to write six raw measurements
+for each vessel class. This optional target keeps its existing name so saved
+pipeline selections work. EyeFlow resolves the topology and velocity dependencies.
+
+## HDF5 locations
+
+The HDF5 spelling of beat-resolved is `PerBeat`. Each row below is one group
+in `<stem>_EF.h5`. Append a dataset name to read its four-dimensional array.
+
+| Group | Datasets | Units |
+|---|---|---|
+| `/ProcessingMoments/Velocity/PerBeat/Segments/Raw/Artery` | `sigma`, `sigma_I`, `sigma_bkg` | kHz |
+| `/ProcessingBandRatio/Velocity/PerBeat/Segments/Raw/Artery` | `R`, `R_I`, `R_bkg` | dimensionless |
+| `/ProcessingMoments/Velocity/PerBeat/Segments/Raw/Vein` | `sigma`, `sigma_I`, `sigma_bkg` | kHz |
+| `/ProcessingBandRatio/Velocity/PerBeat/Segments/Raw/Vein` | `R`, `R_I`, `R_bkg` | dimensionless |
+
+Both vessel classes use the same arterial beat boundaries, phase samples and
+durations. Branch and radius indices are local to the vessel class. Each
+method group repeats the timing, mask and grid information for that class.
+The measured channels themselves appear only in their respective groups.
+
+The raw target writes **both** groups even when only one calibrated velocity
+method is selected. Use `execution_variants_completed` to check which velocity
+methods finished. The existing `Raw/ArterySignal` and `Raw/VeinSignal`
+datasets keep their mm/s calibration. Use the raw channels' own `unit`,
+`quantity` and `source_paths` for spectral measurements. With `bandratio`
+alone, the velocity reader must also recognize a usable band pair.
+
+When an optic-disc fallback disables venous measurements or no vein segments
+are sampled, EyeFlow logs the reason and omits the two `Vein` groups.
+It still excludes both vessel masks when estimating the background.
 
 ## Run the export
 
 Use motion-registered HoloDoppler (HD) volumes with matching DopplerView (DV)
-segmentation. Check that the artery overlay follows the same lumen throughout
+segmentation. Check that each vessel overlay follows its lumen throughout
 each recording. Use the same eye, exposure, field and reconstruction settings
 for both conditions. For the 37 kHz protocol, check the 24 µs exposure and the
 256-sample FFT against the acquisition log. EyeFlow records the spectral grid.
@@ -57,13 +82,14 @@ printf 'arterial_channels\n' > channels.txt
 eyeflow-cli --data acquisitions.txt --pipelines channels.txt --output new_results
 ```
 
-To align the same arteries across B1 and post-squat acquisitions, follow the
+To align segments across B1 and post-squat acquisitions, follow the
 [reviewed pairing workflow](arterial-pairs.md). Branch and radius indices are
-local to a recording until the correspondence has been reviewed.
+local to a recording until the correspondence has been reviewed. Review arteries
+and veins independently and use a separate manifest for each.
 
 ## How to read the measurements
 
-Each array has axes `(t,b,k,r)` for cardiac phase, beat, branch and radial
+Each float32 array has axes `(t,b,k,r)` for cardiac phase, beat, branch and radial
 position. One `(k,r)` selects a segment. RV uses equal pixel weights.
 For I, each power mean is the sum of power times fractional strip coverage
 divided by the sum of those coverages across both walls. F is the full-field
@@ -85,16 +111,17 @@ The six channels receive no gain, velocity conversion, background subtraction,
 temporal smoothing or beat averaging. The code linearly interpolates the
 mean powers and F to a common phase grid before division or square root.
 
-- **RV** covers the arterial pixels of a branch in its full radial annulus.
+- **RV** covers the lumen pixels of a branch in its full radial annulus.
 - **I** samples the **first two pixels inside each wall**, starting at
-  the original DopplerView arterial mask edge (`/segmentation/Retina/artery_mask`).
+  the original DopplerView mask edge (`/segmentation/Retina/artery_mask` or
+  `/segmentation/Retina/vein_mask`).
   EyeFlow erodes that mask inward by two pixels before applying branch labels
   or annular cuts. Along a horizontal or vertical wall both rows contribute
   fully. On oblique or curved walls EyeFlow estimates the area inside the
   strip by testing a disk at 10 × 10 subpixel centers. All powers remain on
   their native grid.
 - Branch watershed removes the outer pixel layer from RV. For I only, an
-  unlabeled arterial edge pixel can contribute when the neighboring labels
+  unlabeled vessel edge pixel can contribute when the neighboring labels
   identify a single branch. Each side must face an observed exterior and
   have a fully retained core of the same branch in the opposite direction.
   Both sides must contribute. The mask is fixed in HD coordinates. It
@@ -106,28 +133,41 @@ mean powers and F to a common phase grid before division or square root.
 
 ## Check the inner strips
 
-`/Processing/ArterialChannels/wall_mask` is a Boolean mask on the original
+Each of the four groups contains `wall_mask`, a Boolean mask on the original
 image grid. A pixel is 1 if it contributes to either inner strip of at least
 one segment with support on both sides. All other pixels are 0. Overlapping
 samples count once. Like other EyeFlow masks, it uses lower-left `(x,y)`
 coordinates and stores 0 and 1 as uint8 with `original_class="bool"`.
 
-The full `ImageFeatures/Artery/Mask/InnerNeighborhood` can include unsampled
+The full `ImageFeatures/<Artery or Vein>/Mask/InnerNeighborhood` can include unsampled
 edges. The separate `wall_left_mask` and `wall_right_mask` retain evidence
 from one-sided segments. Use `wall_coverage` for fractional areas.
 
-For a visual check, open either of these PNGs in the EF output directory.
+For a visual check, open either PNG in the EF output directory. Replace
+`<vessel>` with `artery` or `vein`.
 
-- `png/masks/<stem>_sampled_inner_neighborhood_artery.png` shows sampled
+- `png/masks/<stem>_sampled_inner_neighborhood_<vessel>.png` shows sampled
   pixels in white on black, at the original resolution.
-- `png/<method>/<stem>_seg_map_bkg_inner_neighborhood_<method>_artery.png`
-  highlights the same pixels in green over the arterial map, using the
+- `png/<method>/<stem>_seg_map_bkg_inner_neighborhood_<method>_<vessel>.png`
+  highlights the same pixels in green over the vessel map, using the
   outer-neighborhood display style. Each successful method (`moments` or
   `bandratio`) has its own background. Check that the strips follow both
   walls with visible lumen between them, especially at bends and branches.
 
-To read the mask in the PNG orientation with h5py, use
-`f["Processing/ArterialChannels/wall_mask"][()].T[::-1].astype(bool)`.
+For example, read the first beat of the venous inner reference with h5py.
+The mask is converted to the orientation of the PNG.
+
+```python
+import h5py
+
+with h5py.File("scan_EF.h5", "r") as f:
+    vein = "Velocity/PerBeat/Segments/Raw/Vein"
+    moments = f[f"ProcessingMoments/{vein}"]
+    bands = f[f"ProcessingBandRatio/{vein}"]
+    sigma_I = moments["sigma_I"][:, 0, :, :]
+    R_I = bands["R_I"][:, 0, :, :]
+    mask = moments["wall_mask"][()].T[::-1].astype(bool)
+```
 
 ## Timing and quality checks
 

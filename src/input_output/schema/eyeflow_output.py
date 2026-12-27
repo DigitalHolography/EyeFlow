@@ -167,7 +167,6 @@ class EyeFlowOutputPaths:
     artery_velocity_profiles: VelocityProfileOutputPaths
     vein_velocity_profiles: VelocityProfileOutputPaths
     cardiac_cycle: CardiacCycleOutputPaths
-    arterial_channels_root: str
     displacement_map_root: str
     displacement_profiles_root: str
     displacement_metrics_root: str
@@ -198,6 +197,12 @@ class EyeFlowOutputPaths:
     spectrograms_masked_qc: GapQcOutputPaths
     spectrograms_masked_per_beat_band_limited: str
     spectrograms_masked_per_beat_svd_continuous: str
+
+    def vessel_channels_root(self, method: str, vessel: str) -> str:
+        """Place uncalibrated signals alongside the matching segment velocity."""
+        per_beat = {"artery": self.artery_per_beat, "vein": self.vein_per_beat}[vessel]
+        raw = per_beat.segment_velocity_signal.rsplit("/", 1)[0]
+        return processing_path(f"{raw}/{vessel.capitalize()}", VELOCITY_WORKFLOW_ROOTS[method])
 
     @staticmethod
     def active(name: EyeFlowOutputPaths | str | None = None) -> "EyeFlowOutputPaths":
@@ -404,7 +409,6 @@ EYEFLOW_V2_OUTPUT = EyeFlowOutputPaths(
         fft_root="ProcessingMoments/VelocityProfilesFFT/Vein",
     ),
     cardiac_cycle=CARDIAC_CYCLE_OUTPUT,
-    arterial_channels_root="Processing/ArterialChannels",
     displacement_map_root="ProcessingWidth/Displacement/Map",
     displacement_profiles_root="ProcessingWidth/Displacement/Profiles",
     displacement_metrics_root="ProcessingWidth/Displacement/Metrics",
