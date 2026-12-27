@@ -111,7 +111,7 @@ def test_real_sampling_plan_uses_exact_annuli_even_when_local_window_crops() -> 
     np.testing.assert_array_equal(counts, segment_mask_areas_pixels(plan.native))
     assert counts.max() > 9
     # The watershed removes the exterior rows from RV. Away from the vessel
-    # ends, both full rows of I must be measured from the original DV mask.
+    # ends, both full rows of W must be measured from the original DV mask.
     assert masks.radius_px == 2.0
     y, _ = np.indices(artery.shape)
     segment = artery & plan.native.annulus_masks[4]

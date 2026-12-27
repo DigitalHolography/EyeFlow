@@ -15,8 +15,11 @@ Every signal in `<stem>_EF.h5` follows this case-sensitive path.
 
 | Method | Channels | Unit |
 |---|---|---|
-| `ProcessingMoments` | `sigma`, `sigma_I`, `sigma_bkg` | kHz |
-| `ProcessingBandRatio` | `R`, `R_I`, `R_bkg` | dimensionless |
+| `ProcessingMoments` | `sigma`, `sigma_W`, `sigma_bkg` | kHz |
+| `ProcessingBandRatio` | `R`, `R_W`, `R_bkg` | dimensionless |
+
+The suffix `_W` means Wall. Both wall channels sample the two strips just
+inside the vessel lumen.
 
 Choose `Artery` or `Vein` for the vessel. Both use the same arterial beat
 boundaries and durations. Each has its own branch and radius grid. EyeFlow
@@ -38,7 +41,7 @@ venous waveform.
 
 ```text
 /ProcessingBandRatio/Velocity/Continuous/Global/Raw/Vein/R
-/ProcessingMoments/Velocity/PerBeat/Segments/Raw/Artery/sigma_I
+/ProcessingMoments/Velocity/PerBeat/Segments/Raw/Artery/sigma_W
 /ProcessingMoments/Velocity/PerBeat/Global/Filtered/BandLimited/Vein/sigma_bkg
 ```
 
@@ -121,10 +124,10 @@ beat-first convention. For example, `global_signal[0, :]` and
 `segment_signal[:, 0, k, r]` give the same beat at the two scopes.
 
 For each vessel class, Global pools the union of all sampled segment lumens
-for RV and BKG and the union of sampled bilateral strips for I. A pixel
+for RV and BKG and the union of sampled bilateral strips for W. A pixel
 shared by multiple segments contributes once. EyeFlow averages **powers**
 over the union before taking any square root or ratio. RV uses equal pixel weights.
-For I, each power mean is the sum of power times fractional strip coverage
+For W, each power mean is the sum of power times fractional strip coverage
 divided by the sum of those coverages across both walls. F is the full-field
 mean of M0, shared by all segments and all three spectral widths.
 L and H are the native low and high mean PSDs. The subscript BKG denotes
@@ -134,10 +137,10 @@ local power interpolation.
 |---|---|---|
 | `sigma` | √(mean_RV(M2) / F) / 1000 | kHz |
 | `sigma_bkg` | √(mean_RV(M2_BKG) / F) / 1000 | kHz |
-| `sigma_I` | √(mean_I(M2) / F) / 1000 | kHz |
+| `sigma_W` | √(mean_W(M2) / F) / 1000 | kHz |
 | `R` | mean_RV(H) / mean_RV(L) | 1 |
 | `R_bkg` | mean_RV(H_BKG) / mean_RV(L_BKG) | 1 |
-| `R_I` | mean_I(H) / mean_I(L) | 1 |
+| `R_W` | mean_W(H) / mean_W(L) | 1 |
 
 HD M2 uses squared Hz. Division by 1000 converts the resulting width to kHz.
 All representations keep the same units. No velocity gain, background
@@ -167,7 +170,7 @@ subtraction or beat averaging is applied.
 ### Sampling regions
 
 - **RV** covers the lumen pixels of a branch in its full radial annulus.
-- **I** samples the **first two pixels inside each wall**, starting at
+- **W (Wall)** samples the **first two pixels inside each wall**, starting at
   the original DopplerView mask edge (`/segmentation/Retina/artery_mask` or
   `/segmentation/Retina/vein_mask`).
   EyeFlow erodes that mask inward by two pixels before applying branch labels
@@ -175,7 +178,7 @@ subtraction or beat averaging is applied.
   fully. On oblique or curved walls EyeFlow estimates the area inside the
   strip by testing a disk at 10 × 10 subpixel centers. All powers remain on
   their native grid.
-- Branch watershed removes the outer pixel layer from RV. For I only, an
+- Branch watershed removes the outer pixel layer from RV. For W only, an
   unlabeled vessel edge pixel can contribute when the neighboring labels
   identify a single branch. Each side must face an observed exterior and
   have a fully retained core of the same branch in the opposite direction.
@@ -219,8 +222,8 @@ with h5py.File("scan_EF.h5", "r") as f:
     vein = "Velocity/PerBeat/Segments/Raw/Vein"
     moments = f[f"ProcessingMoments/{vein}"]
     bands = f[f"ProcessingBandRatio/{vein}"]
-    sigma_I = moments["sigma_I"][:, 0, :, :]
-    R_I = bands["R_I"][:, 0, :, :]
+    sigma_W = moments["sigma_W"][:, 0, :, :]
+    R_W = bands["R_W"][:, 0, :, :]
     mask = moments["wall_mask"][()].T[::-1].astype(bool)
 ```
 

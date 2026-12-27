@@ -72,6 +72,9 @@ class _Recording:
 
     def channel(self, name: str) -> h5py.Dataset:
         group = self.moments if CHANNEL_METHODS[name] == "doppler_moments" else self.bands
+        legacy = schema.LEGACY_WALL_CHANNELS.get(name)
+        if legacy and name not in group and legacy in group:
+            return _dataset(group, legacy)
         return _dataset(group, name)
 
 

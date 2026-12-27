@@ -35,6 +35,8 @@ class PairManifest(BaseModel):
 PAIR_SCHEMA = "eyeflow_arterial_pairs_v1"
 VENOUS_PAIR_SCHEMA = "eyeflow_venous_pairs_v1"
 LEGACY_ARTERIAL_ROOT = "Processing/ArterialChannels"
+# Only for reading the wall measurements from early inner-strip recordings.
+LEGACY_WALL_CHANNELS = {f"{prefix}_W": f"{prefix}_I" for prefix in ("sigma", "R")}
 SUBJECTS = "subjects"
 CONDITIONS = ("B1", "post_squat")
 MATCHES = "matches"

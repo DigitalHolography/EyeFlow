@@ -26,7 +26,7 @@ class VesselChannels:
 
     Segment axes are (phase, beat, branch, radius) for per_beat and
     (frame, branch, radius) for continuous. Global arrays omit the two spatial
-    axes. Each dictionary uses sigma, sigma_I, sigma_bkg, R, R_I and R_bkg.
+    axes. Each dictionary uses sigma, sigma_W, sigma_bkg, R, R_W and R_bkg.
     """
 
     per_beat: dict[str, np.ndarray]
@@ -156,16 +156,16 @@ def _ratio(numerator: np.ndarray, denominator: np.ndarray, *, sigma: bool) -> np
 
 def compute_arterial_channels(
     moment0: _Video, moment2: _Video, low: _Video, high: _Video, *,
-    rv_mask: np.ndarray, i_mask: np.ndarray, background_mask: np.ndarray,
+    rv_mask: np.ndarray, wall_mask: np.ndarray, background_mask: np.ndarray,
     cycle_boundaries: np.ndarray, dt_seconds: float, phase_count: int = 97, chunk_frames: int = 8,
-    i_weights: np.ndarray | None = None, artery_mask: np.ndarray | None = None,
+    wall_weights: np.ndarray | None = None, artery_mask: np.ndarray | None = None,
 ) -> ArterialChannels:
     """Compute six channels from co-registered native (frame, y, x) videos.
 
-    RV and I are (branch, radius) grids of C-order pixel index vectors. I is
-    the union of both inner strips. Optional i_weights give the area fraction
-    of each I pixel in the same order. Only I powers use these weighted means.
-    By default I must be inside the segment's RV. A full native artery_mask
+    RV and W are (branch, radius) grids of C-order pixel index vectors. W is
+    the union of both inner strips. Optional wall_weights give the area fraction
+    of each W pixel in the same order. Only W powers use these weighted means.
+    By default W must be inside the segment's RV. A full native artery_mask
     allows the geometry builder to include arterial rim pixels left out of
     branch labels. The background mask marks pixels to fill for both regions.
     M0 and M2 share the 6–18.3 kHz band. Low and high are mean PSDs over
@@ -179,7 +179,7 @@ def compute_arterial_channels(
         artery_mask = _native_mask("artery", artery_mask, moment0.shape[1:])
     return _compute_channels(
         moment0, moment2, low, high,
-        {"artery": _Grid(rv_mask, i_mask, i_weights, artery_mask)},
+        {"artery": _Grid(rv_mask, wall_mask, wall_weights, artery_mask)},
         background_mask, cycle_boundaries, dt_seconds, phase_count, chunk_frames,
         full_recording=False,
     )["artery"]
@@ -200,7 +200,7 @@ def compute_vessel_channels(
     Continuous channels include every frame, including incomplete beats. Beat
     channels are evaluated after phase interpolation of the native power means.
     For each class, global lumen and background means use the union of sampled
-    segment lumen pixels. Global I uses the union of bilateral strips with each
+    segment lumen pixels. Global W uses the union of bilateral strips with each
     pixel's area counted once. All means precede roots and power ratios.
     """
     if not masks or masks.keys() - vessel_masks.keys():
@@ -254,7 +254,7 @@ def _compute_channels(
     n_rows = 0
     for name, grid in grids.items():
         if grid.rv.ndim != 2 or not grid.rv.size or grid.inner.shape != grid.rv.shape:
-            raise ValueError("RV and I require matching nonempty (branch, radius) grids.")
+            raise ValueError("RV and W require matching nonempty (branch, radius) grids.")
         rv, rv_area = _segment_operator(grid.rv, mask.size)
         inner, inner_area = _segment_operator(grid.inner, mask.size, grid.weights)
         if not mask.ravel()[rv.indices].all() or not mask.ravel()[inner.indices].all():
@@ -293,7 +293,7 @@ def _compute_channels(
     left = (boundaries[:-1, None] + offsets).ravel()
     right = left + (remainder.ravel() > 0)
     weights = remainder.ravel() / phase_count
-    suffixes = ("", "_bkg", "_I")
+    suffixes = ("", "_bkg", "_W")
     signals = {
         name + suffix: np.empty((left.size, n_rows), dtype=np.float32)
         for name in ("sigma", "R") for suffix in suffixes

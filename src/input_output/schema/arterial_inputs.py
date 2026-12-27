@@ -14,8 +14,8 @@ from input_output.readers.nodes import is_dataset
 
 WALL_MASK = "wall_mask"
 CHANNEL_UNITS = {
-    "sigma": "kHz", "sigma_bkg": "kHz", "sigma_I": "kHz",
-    "R": "1", "R_bkg": "1", "R_I": "1",
+    "sigma": "kHz", "sigma_bkg": "kHz", "sigma_W": "kHz",
+    "R": "1", "R_bkg": "1", "R_W": "1",
 }
 CHANNEL_METHODS = {
     name: "doppler_moments" if name.startswith("sigma") else "frequency_bands"

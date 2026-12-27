@@ -17,14 +17,15 @@ with `Artery` or `Vein`.
 
 | Measurements | Recording group |
 |---|---|
-| `sigma`, `sigma_bkg`, `sigma_I` | `/ProcessingMoments/Velocity/PerBeat/Segments/Raw/<vessel>` |
-| `R`, `R_bkg`, `R_I` | `/ProcessingBandRatio/Velocity/PerBeat/Segments/Raw/<vessel>` |
+| `sigma`, `sigma_bkg`, `sigma_W` | `/ProcessingMoments/Velocity/PerBeat/Segments/Raw/<vessel>` |
+| `R`, `R_bkg`, `R_W` | `/ProcessingBandRatio/Velocity/PerBeat/Segments/Raw/<vessel>` |
 
 The exporter checks that the two groups agree on beat timing, spectral
 settings, segment coordinates and mask support. It also checks the vessel
 mask references. If both arterial groups are absent, it can read older
 arterial recordings from `/Processing/ArterialChannels`. Vein exports require
-both vein groups.
+both vein groups. The pairing tool accepts the earlier inner-strip names on
+input and always writes the wall channels as `sigma_W` and `R_W`.
 
 ## Review the correspondence
 
@@ -91,8 +92,8 @@ individual acquisition files.
 
 Under `subjects/S01`, the shared `branch_ids` and `radius_ids` use the B1 grid.
 `matched_segments[k,r]` marks the reviewed locations and `matches` preserves
-the index table. Both `B1` and `post_squat` hold `sigma`, `sigma_bkg`, `sigma_I`
-in kHz and dimensionless `R`, `R_bkg`, `R_I`. All six arrays have axes
+the index table. Both `B1` and `post_squat` hold `sigma`, `sigma_bkg`, `sigma_W`
+in kHz and dimensionless `R`, `R_bkg`, `R_W`. All six arrays have axes
 `(t,b,k,r)`. Unmatched locations are NaN in both conditions. A matched
 location can still have missing samples, which remain NaN.
 

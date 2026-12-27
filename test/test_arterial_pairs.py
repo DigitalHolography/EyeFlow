@@ -176,7 +176,7 @@ def test_bad_second_assignment_publishes_nothing(tmp_path: Path, change: dict) -
 @pytest.mark.parametrize("field", [
     "t", "wall_radius_px", "beat_duration_s", "high_band_hz", "radius_ids", "unit",
     "beat_stop_frame", "frame_interval_s", "reference_edge", WALL_MASK,
-    "dimDesc", "R_I", "background_dilation_px", "fft_size", "spectral_rate_hz", "pipeline_status",
+    "dimDesc", "R_W", "background_dilation_px", "fft_size", "spectral_rate_hz", "pipeline_status",
 ])
 def test_detect_incompatible_measurements(tmp_path: Path, field: str) -> None:
     pair = _pair(tmp_path)
@@ -185,7 +185,7 @@ def test_detect_incompatible_measurements(tmp_path: Path, field: str) -> None:
         group = post[ROOT]
         if field in ("unit", "dimDesc"):
             group["sigma_bkg"].attrs[field] = "invalid"
-        elif field == "R_I":
+        elif field == "R_W":
             del post[BAND_ROOT][field]
         elif field == WALL_MASK:
             group[field][0, 0] = 2
@@ -235,13 +235,40 @@ def _make_legacy(recording: h5py.File, *, keep_split: bool = False) -> h5py.Grou
     legacy = recording.create_group(LEGACY_ARTERIAL_ROOT)
     for name in recording[ROOT]:
         legacy[name] = recording[ROOT][name]
-    for name in ("R", "R_I", "R_bkg"):
+    for name in ("R", "R_W", "R_bkg"):
         legacy[name] = recording[BAND_ROOT][name]
     if not keep_split:
         del recording[ROOT], recording[BAND_ROOT]
         for name in CHANNEL_UNITS:
             del legacy[name].attrs["vessel"]
     return legacy
+
+
+@pytest.mark.parametrize("legacy_layout", [False, True])
+def test_pair_reads_earlier_inner_strips_and_writes_only_wall_channels(
+    tmp_path: Path, legacy_layout: bool,
+) -> None:
+    pair = _pair(tmp_path)
+    with h5py.File(tmp_path / pair["B1"], "r+") as recording:
+        if legacy_layout:
+            moments = bands = _make_legacy(recording)
+        else:
+            moments, bands = recording[ROOT], recording[BAND_ROOT]
+        expected = {}
+        for prefix, group in (("sigma", moments), ("R", bands)):
+            name = prefix + "_W"
+            expected[name] = group[name][()]
+            group.move(name, prefix + "_I")
+
+    destination = export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
+    with h5py.File(destination) as cohort:
+        rest = cohort["subjects/S1/B1"]
+        assert {key for key in rest if key.partition("_")[0] in {"sigma", "R"}} == {
+            "sigma", "sigma_W", "sigma_bkg", "R", "R_W", "R_bkg",
+        }
+        for name, values in expected.items():
+            for k, r, _, _ in pair["matches"]:
+                np.testing.assert_array_equal(rest[name][:, :, k, r], values[:, :, k, r])
 
 
 def test_pair_with_older_recording_preserves_the_available_mask(tmp_path: Path) -> None:

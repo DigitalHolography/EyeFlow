@@ -19,7 +19,7 @@ from pipelines.velocity.signal_processing import DEFAULT_VELOCITY_SIGNAL_LOWPASS
 
 
 def _support(masks: VesselMasks, shape: tuple[int, int]) -> dict[str, tuple]:
-    """Record both sides, including pixels in one-sided segments unusable for I."""
+    """Record both sides, including pixels in one-sided segments unusable for W."""
     outputs = {}
     center_x = np.full(masks.rv.shape, np.nan, dtype=np.float32)
     center_y = center_x.copy()
@@ -67,7 +67,7 @@ def _signal_attrs(
     method = CHANNEL_METHODS[name]
     reference = EyeFlowOutputPaths.vessel_channels_root(method, vessel)
     sigma = method == "doppler_moments"
-    inner = name.endswith("_I")
+    inner = name.endswith("_W")
     mean = "coverage-weighted pixel means" if inner else "equal pixel means"
     if period == "Continuous":
         axes = ["frame", "k", "r"] if scope == "Segments" else ["frame"]
@@ -83,7 +83,7 @@ def _signal_attrs(
         "vessel": vessel, "velocity_conversion_applied": False,
         "quantity": "spectral_width" if sigma else "mean_psd_ratio",
         "dimDesc": axes, "unit": CHANNEL_UNITS[name],
-        "region": {"bkg": "interpolated lumen", "I": "bilateral inner strips"}.get(
+        "region": {"bkg": "interpolated lumen", "W": "bilateral inner strips"}.get(
             name.partition("_")[2], "lumen"),
         "spatial_support": "unique sampled pixels" if scope == "Global" else "individual segment",
         "reduction": reduction,

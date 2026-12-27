@@ -31,7 +31,7 @@ class VesselMasks:
 
     @cached_property
     def sampled_wall_mask(self) -> np.ndarray:
-        """Union of both sides of the segments actually used for the I channels."""
+        """Union of both sides of the segments actually used for the W channels."""
         support = np.zeros(self.wall_coverage.shape, dtype=bool)
         for indices in self.wall.flat:
             support.flat[indices] = True
@@ -47,7 +47,7 @@ class VesselMasks:
 
     @cached_property
     def wall(self) -> np.ndarray:
-        """Return bilateral I support. Keep single-sided evidence separate for QC."""
+        """Return bilateral W support. Keep single-sided evidence separate for QC."""
         combined = np.empty(self.rv.shape, dtype=object)
         for index in np.ndindex(combined.shape):
             left, right = self.wall_left[index], self.wall_right[index]
@@ -88,7 +88,7 @@ def _wall_coverage(vessel: np.ndarray, radius_px: float) -> np.ndarray:
 def _wall_labels(vessel: np.ndarray, labels: np.ndarray) -> np.ndarray:
     """Recover the exterior vessel pixel layer cleared by branch watershed.
 
-    Keep the RV labels intact. For I only, assign an unlabeled boundary
+    Keep the RV labels intact. For W only, assign an unlabeled boundary
     pixel if all adjacent labeled vessel pixels agree on the branch.
     Never grow through a branch split, across a gap, or outside the vessel.
     """

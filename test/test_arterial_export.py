@@ -82,8 +82,8 @@ def _check_vessel(output, layout, vessel, reference):
     path = f"Velocity/PerBeat/Segments/Raw/{vessel.capitalize()}"
     moments = output[f"ProcessingMoments/{path}"]
     bands = output[f"ProcessingBandRatio/{path}"]
-    assert set(moments) & set(CHANNEL_UNITS) == {"sigma", "sigma_I", "sigma_bkg"}
-    assert set(bands) & set(CHANNEL_UNITS) == {"R", "R_I", "R_bkg"}
+    assert set(moments) & set(CHANNEL_UNITS) == {"sigma", "sigma_W", "sigma_bkg"}
+    assert set(bands) & set(CHANNEL_UNITS) == {"R", "R_W", "R_bkg"}
     for key in ("t", "beat_duration_s", "beat_start_frame", "beat_stop_frame", "native_branch_labels",
                 "valid_segments", "wall_mask", "lumen_mask", "branch_ids", "radius_ids"):
         np.testing.assert_array_equal(moments[key][()], bands[key][()])
@@ -143,6 +143,12 @@ def _check_channel_layout(output, vessel, timing):
                 assert ds.shape == shape and ds.dtype == np.float32, path
                 assert list(attrs["dimDesc"]) == axes, path
                 assert attrs["unit"] == unit and attrs["vessel"] == vessel.lower(), path
+                if name in {"sigma_W", "R_W"}:
+                    assert attrs["region"] == "bilateral inner strips", path
+                    assert attrs["reduction"].startswith("coverage-weighted pixel means"), path
+                    if stage != "Raw":
+                        source = attrs["source_path"]
+                        assert source in output and source.endswith(f"/{vessel}/{name}"), path
                 assert not attrs["velocity_conversion_applied"], path
                 assert not {"velocity_unit", "velocity_conversion_coefficient"}.intersection(attrs), path
                 if stage.startswith("Filtered"):
@@ -210,7 +216,11 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
         expected.update(_check_channel_layout(output, "Vein", vein))
         paths = []
         output.visit(paths.append)
-        actual = {path for path in paths if path.rsplit("/", 1)[-1] in CHANNEL_UNITS}
+        actual = {
+            path for path in paths if "/Velocity/" in path
+            and path.rsplit("/", 1)[-1].partition("_")[0] in {"sigma", "R"}
+        }
+        assert sum(path.endswith("_W") for path in actual) == 48
         assert len(expected) == 144
         assert actual == expected
         # Count each native pixel only once, including at overlapping annuli.
@@ -227,9 +237,9 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
         assert not (vein["wall_mask"][()] & result["wall_mask"][()]).any()
         venous = vein["valid_segments"][()].astype(bool)
         assert venous.any()
-        for name, value in (("sigma", 9), ("sigma_I", 9), ("sigma_bkg", 8)):
+        for name, value in (("sigma", 9), ("sigma_W", 9), ("sigma_bkg", 8)):
             np.testing.assert_allclose(vein[name][()][:, :, venous], value, atol=1e-5)
-        for name, value in (("R", 3), ("R_I", 3), ("R_bkg", 2)):
+        for name, value in (("R", 3), ("R_W", 3), ("R_bkg", 2)):
             np.testing.assert_allclose(vein_ratios[name][()][:, :, venous], value, atol=1e-5)
         shape = result["sigma"].shape
         assert "upstroke" in result["beat_start_frame"].attrs["timing"]
@@ -282,13 +292,13 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
         for side in ("left", "right"):
             assert (result[f"wall_{side}_area_px2"][()][straight] == 6).all()
         expected = np.sqrt((36 + result["sigma"][()][:, :, straight] ** 2) / 2)
-        np.testing.assert_allclose(result["sigma_I"][()][:, :, straight], expected, rtol=1e-6)
+        np.testing.assert_allclose(result["sigma_W"][()][:, :, straight], expected, rtol=1e-6)
         np.testing.assert_allclose(result["sigma_bkg"][()][:, :, valid], 8)
         np.testing.assert_allclose(ratios["R_bkg"][()][:, :, valid], 2)
         ratio = ratios["R"][()][:, :, valid]
         assert ratio.max() > 4.9 and ratio.min() >= 4
         expected = (3 + ratios["R"][()][:, :, straight]) / (2 + 1)
-        np.testing.assert_allclose(ratios["R_I"][()][:, :, straight], expected, rtol=1e-6)
+        np.testing.assert_allclose(ratios["R_W"][()][:, :, straight], expected, rtol=1e-6)
 
 
 @pytest.fixture
@@ -418,7 +428,7 @@ def test_suspected_missed_beat_keeps_timing_but_marks_all_channels_missing(
                 np.testing.assert_array_equal(result["suspected_missed_beat"][()], [0, 0, 1, 0])
                 np.testing.assert_allclose(result["beat_duration_s"][()], [.4, .4, .8, .4])
                 start, stop = result["beat_start_frame"][2], result["beat_stop_frame"][2]
-                names = (prefix, prefix + "_I", prefix + "_bkg")
+                names = (prefix, prefix + "_W", prefix + "_bkg")
                 for scope, (clock, stage), name in product(("Segments", "Global"), STAGES, names):
                     path = f"{root}/Velocity/{clock}/{scope}/{stage}/{vessel}/{name}"
                     values = output[path][()]

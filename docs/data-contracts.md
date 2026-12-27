@@ -274,8 +274,8 @@ a `BandLimited` reconstruction using EyeFlow's velocity magnitude convention.
 Continuous axes are `(frame,)` and `(frame,k,r)`. The 97-phase per-beat axes
 are `(b,t)` and `(t,b,k,r)` respectively. Global pools powers over the unique
 sampled pixels of each vessel class before forming widths or ratios.
-Find `sigma`, `sigma_I` and `sigma_bkg` under `/ProcessingMoments` in kHz.
-Find `R`, `R_I` and `R_bkg` under `/ProcessingBandRatio` as dimensionless ratios.
+Find `sigma`, `sigma_W` and `sigma_bkg` under `/ProcessingMoments` in kHz.
+Find `R`, `R_W` and `R_bkg` under `/ProcessingBandRatio` as dimensionless ratios.
 These groups carry their own HD source, unit and timing metadata, independent
 of the parent velocity conversion. Both methods share the same segment grid
 within a vessel class. Both vessel classes use the same arterial beat times.
