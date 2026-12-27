@@ -22,6 +22,8 @@ HD_BAND_LF_PATH = "band_0_3000_9000"
 HD_BAND_HF_PATH = "band_1_9000_18000"
 _BAND_BOUND = r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
 HD_BAND_NAME_PATTERN = re.compile(rf"band_[0-9]+_({_BAND_BOUND})_({_BAND_BOUND})")
+_LEGACY_BAND_NAME = re.compile(rf"band_({_BAND_BOUND})_({_BAND_BOUND})")
+_LEGACY_BAND_PAIR = ("LF_M0", "HF_M0")
 HD_SPECTOGRAMS_PATH = "spectrograms"
 HD_MOMENT0_PATHS = (HD_MOMENT0_PATH, "M0")
 HD_MOMENT2_PATHS = (HD_MOMENT2_PATH, "M2")
@@ -125,7 +127,7 @@ class HolodopplerSource(TypedSource):
 
     @staticmethod
     def _band_bounds(path: str) -> tuple[float, float]:
-        match = HD_BAND_NAME_PATTERN.fullmatch(path)
+        match = HD_BAND_NAME_PATTERN.fullmatch(path) or _LEGACY_BAND_NAME.fullmatch(path)
         if match is None:
             raise ValueError(f"Invalid HD frequency-band path {path!r}.")
         low, high = map(float, match.groups())
@@ -147,10 +149,16 @@ class HolodopplerSource(TypedSource):
             # A selective export may lack a declared band. Never substitute another range.
             return low, high
 
+        names = set(self._reader.keys())
+        if any(name in names for name in _LEGACY_BAND_PAIR):
+            # A missing partner is an error. Do not mix aliases and numeric bands.
+            return _LEGACY_BAND_PAIR
         bands = []
+        legacy_bands = []
         wrong_rank = None
-        for path in self._reader.keys():
-            if not HD_BAND_NAME_PATTERN.fullmatch(path):
+        for path in names:
+            indexed = HD_BAND_NAME_PATTERN.fullmatch(path)
+            if not indexed and not _LEGACY_BAND_NAME.fullmatch(path):
                 continue
             dataset = self._reader.get(path)
             if not is_dataset(dataset):
@@ -158,8 +166,9 @@ class HolodopplerSource(TypedSource):
             if dataset.ndim != 3:
                 wrong_rank = path
                 continue
-            bands.append((self._band_bounds(path), path))
-        bands.sort()
+            candidates = bands if indexed else legacy_bands
+            candidates.append((self._band_bounds(path), path))
+        bands = sorted(bands or legacy_bands)
         if len(bands) < 2:
             if wrong_rank is not None:
                 raise ValueError(f"HD /{wrong_rank} is not a 3-D frequency-band video.")

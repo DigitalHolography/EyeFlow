@@ -51,8 +51,10 @@ The external aliases belong to `schema/holodoppler.py`:
 EyeFlow uses `HD_parameters.band_roles.low` and `.high` when declared. Each
 names a root video such as `band_0_3000.0_6000.5`. A missing or malformed
 declared pair blocks the band workflow, even if other bands remain available.
-Legacy files use the lowest and highest numeric (lower, upper) pairs among
-exactly named 3-D videos. The index and export order have no priority.
+Legacy files prefer paired `LF_M0` and `HF_M0` aliases. Otherwise select the
+lowest and highest numeric (lower, upper) pairs among indexed 3-D videos.
+Use `band_<lower>_<upper>` videos only when indexed videos are absent. Never
+combine naming schemes. The index and export order have no priority.
 Duplicate extreme ranges require explicit roles. Projections are excluded.
 
 Band videos must have the same 3-D shape and finite real samples. The

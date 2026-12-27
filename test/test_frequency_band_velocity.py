@@ -560,3 +560,25 @@ def test_dimensionless_velocity_metadata_is_rejected() -> None:
                 "velocity_unit": "1",
             }
         )
+
+
+@pytest.mark.parametrize("names", [
+    ("LF_M0", "HF_M0", LF_PATH, HF_PATH),
+    ("band_3000_6000", "band_9000_18000"),
+    (LF_PATH, HF_PATH, "band_0_999", "band_30000_40000"),
+])
+def test_legacy_pair_naming_schemes_are_never_mixed(tmp_path, names) -> None:
+    with h5py.File(tmp_path / "legacy.h5", "w") as hd:
+        for name in names:
+            hd[name] = np.ones((1, 2, 2))
+        source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
+        assert [node.name for node in source.frequency_bands()] == ["/" + name for name in names[:2]]
+
+
+def test_incomplete_legacy_alias_cannot_use_unrelated_pair(tmp_path) -> None:
+    with h5py.File(tmp_path / "legacy.h5", "w") as hd:
+        for name in ("LF_M0", LF_PATH, HF_PATH):
+            hd[name] = np.ones((1, 2, 2))
+        source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
+        with pytest.raises(KeyError):
+            source.frequency_bands()
