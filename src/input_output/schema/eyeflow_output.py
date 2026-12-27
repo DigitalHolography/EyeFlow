@@ -17,6 +17,17 @@ VELOCITY_WORKFLOW_FOLDERS = {
 }
 
 
+# (time domain, continuous source, Fourier reconstruction)
+CHANNEL_VARIANTS = (
+    ("Continuous", "Raw", False),
+    ("Continuous", "Filtered", False),
+    ("PerBeat", "Raw", False),
+    ("PerBeat", "Filtered", False),
+    ("PerBeat", "Raw", True),
+    ("PerBeat", "Filtered", True),
+)
+
+
 def processing_path(path: str, root: str) -> str:
     """Map workflow-owned paths while leaving other shared roots unchanged."""
     normalized = str(path).replace("\\", "/").strip("/")
@@ -197,6 +208,21 @@ class EyeFlowOutputPaths:
     spectrograms_masked_qc: GapQcOutputPaths
     spectrograms_masked_per_beat_band_limited: str
     spectrograms_masked_per_beat_svd_continuous: str
+
+    @staticmethod
+    def vessel_channels_root(
+        method: str, vessel: str, *, period: str = "PerBeat", scope: str = "Segments",
+        signal: str = "Raw", band_limited: bool = False,
+    ) -> str:
+        """Return the spectral channel group beside the corresponding velocity signal."""
+        if vessel not in ("artery", "vein") or scope not in ("Global", "Segments"):
+            raise ValueError(f"Unknown vessel or scope: {vessel}, {scope}")
+        if (period, signal, band_limited) not in CHANNEL_VARIANTS:
+            raise ValueError(f"Unknown channel variant: {period}, {signal}, {band_limited}")
+        base = f"{VELOCITY_WORKFLOW_ROOTS[method]}/Velocity/{period}/{scope}/{signal}"
+        if band_limited:
+            base += "/BandLimited"
+        return f"{base}/{vessel.capitalize()}"
 
     @staticmethod
     def active(name: EyeFlowOutputPaths | str | None = None) -> "EyeFlowOutputPaths":

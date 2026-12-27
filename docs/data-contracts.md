@@ -265,6 +265,31 @@ dimensionless velocity metadata is invalid.
 A failed method does not erase the other's accepted products; run status and
 failure attributes identify partial results.
 
+## Continuous and beat-resolved spectral channels
+
+The optional [arterial_channels export](arterial-channels.md) stores global
+and segment measurements under `Velocity/{Continuous,PerBeat}/{Global,Segments}`.
+Both scopes have `Raw` and `Filtered` sources. For `PerBeat`, each also has
+a `BandLimited` reconstruction using EyeFlow's velocity magnitude convention.
+Continuous axes are `(frame,)` and `(frame,k,r)`. The 97-phase per-beat axes
+are `(b,t)` and `(t,b,k,r)` respectively. Global pools powers over the unique
+sampled pixels of each vessel class before forming widths or ratios.
+Find `sigma`, `sigma_W` and `sigma_bkg` under `/ProcessingMoments` in kHz.
+Find `R`, `R_W` and `R_bkg` under `/ProcessingBandRatio` as dimensionless ratios.
+These groups carry their own HD source, unit and timing metadata, independent
+of the parent velocity conversion. Both methods share the same segment grid
+within a vessel class. Both vessel classes use the same arterial beat times.
+Each `PerBeat/Segments/Raw/{Artery,Vein}` group contains a Boolean
+`wall_mask` on lower-left `(x,y)` axes for the
+sampled bilateral strips one pixel inside the original DopplerView mask.
+The background exclusion still extends two pixels outward. The same groups
+store `vessel_width_px` (px), `wall_area_fraction` (dimensionless) and
+`core_area_px2` (px²) on each vessel class's native `(k,r)` grid. See
+[segment geometry](arterial-channels.md#segment-geometry) for the sampling
+and missing-value rules. PNGs show sampled W pixels in white on black or in
+green over the vessel map. [Cross-recording correspondence](arterial-pairs.md)
+requires a reviewed map for each class.
+
 ## Blood-volume rate
 
 BVR uses the effective pitch in `/ImageFeatures/PixelPitchImage_m` for vessel

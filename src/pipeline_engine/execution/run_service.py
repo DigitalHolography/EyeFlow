@@ -18,6 +18,7 @@ from input_output import HoloRunLayout
 from input_output.output_manager import (
     OutputManager, OutputType, output_manager_for_layout, reject_duplicate_destinations,
 )
+from input_output.readers.h5 import validate_arterial_export
 from input_output.runs.inputs import (
     ExpandedRunInputs,
     batch_root as infer_batch_root,
@@ -150,6 +151,10 @@ def resolve_run_spec(
         requests = []
         for item in inputs:
             hd_h5, dv_h5 = item.require()
+            if "arterial_channels" in plan.names:
+                validate_arterial_export(
+                    hd_h5, bandratio_only=settings.velocity_estimation_method == "bandratio",
+                )
             requests.append(RunRequest(
                 input_layout=item.layout,
                 hd_h5=hd_h5,
