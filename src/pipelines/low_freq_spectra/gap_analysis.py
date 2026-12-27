@@ -17,7 +17,7 @@ from utils.logger import Logger
 
 from .metrics import pack_spectrum_metrics
 from .shape_metrics import pack_distribution_metrics, pack_vertical_metrics
-from .frequency import read_frequency_bin_table, read_sampling_frequency_hz
+from .frequency import read_frequency_bin_table
 from .per_beat import beat_spectrum_std, gap_spectrograms_per_beat
 from .signal_processing import (
     DEFAULT_GAP_SVD_REMOVED_MODES,
@@ -168,16 +168,16 @@ def run_gap_analysis(
             "valid_beat_count_per_frequency": valid_counts,
             "nonfinite_value_policy": "ignore_NaN_no_valid_beats_returns_NaN_one_valid_beat_returns_zero",
         })
-    sampling_frequency = read_sampling_frequency_hz(ctx.output)
     frequency_table = read_frequency_bin_table(ctx.output, spectrum.size)
-    if sampling_frequency is None or frequency_table is None:
+    if frequency_table is None:
         Logger.log_warning(
             "Skipping gap spectrum metrics: a positive HD sampling frequency and calibrated FrequencyBinTable "
             "is required for peak-to-peak areas in kHz."
         )
     else:
         metrics.update(pack_spectrum_metrics(
-            spectrum, source_attrs=median_attrs, sampling_frequency_hz=sampling_frequency,
+            spectrum, source_attrs=median_attrs,
+            sampling_frequency_hz=frequency_table.attrs["sampling_frequency_hz"],
             valley_neighborhood_length=valley_neighborhood_length,
             phase_spectrum=beat_spectrum, phase_attrs=beat_median_attrs,
             early_interval=early_interval, late_interval=late_interval,

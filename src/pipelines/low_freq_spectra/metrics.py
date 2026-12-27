@@ -288,7 +288,9 @@ def pack_spectrum_metrics(
         "area_coordinate": "unwrapped_frequency_khz_in_HD_bin_order",
         "A_integration_method": "trapezoidal_khz_spacing",
         "sampling_frequency_hz": sampling_frequency_hz,
-        "sampling_frequency_source_path": "/" + schema.sampling_frequency_hz,
+        "sampling_frequency_source_path": calibration_attrs.get(
+            "sampling_frequency_source_path", "/" + schema.sampling_frequency_hz,
+        ),
         "frequency_bin_spacing_khz": (
             frequency_bin_spacing_khz(values.size, sampling_frequency_hz, **calibration)
             if _supported_bin_domain(values) else np.nan

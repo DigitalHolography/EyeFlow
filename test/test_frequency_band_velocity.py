@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -318,6 +319,52 @@ def test_frequency_band_source_requires_two_matching_videos(available_paths, tmp
     assert "band_<i>_<n>_<m>" in message
     assert f"found {len(available_paths)}" in message
     assert "missing_bands_HD.h5" in message
+
+
+@pytest.mark.parametrize("declared", [False, True])
+@pytest.mark.parametrize("middle", [False, True])
+def test_band_roles_resolve_fractional_bounds_and_ignore_projections(tmp_path, declared, middle):
+    low, high = "band_7_3000.0_6000.5", "band_1_9e3_18000"
+    with h5py.File(tmp_path / "bands.h5", "w") as hd:
+        if declared:
+            hd["HD_parameters"] = json.dumps({"band_roles": {"low": low, "high": high}})
+        hd[high] = np.full((2, 3, 4), 2)
+        hd[low] = np.full((2, 3, 4), 1)
+        if middle:
+            hd["band_4_6000.5_9000"] = np.full((2, 3, 4), 3)
+        hd["band_0_0_1"] = np.ones((3, 4))
+        hd["band_10_18000_30000_mean"] = np.ones((2, 3, 4))
+        source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
+        assert [node.name for node in source.frequency_bands()] == ["/" + low, "/" + high]
+
+
+@pytest.mark.parametrize("roles,exception", [
+    ({"low": LF_PATH, "high": "band_2_18000_30000"}, KeyError),
+    ({"low": HF_PATH, "high": LF_PATH}, ValueError),
+    ({"low": LF_PATH, "high": LF_PATH}, ValueError),
+    ({"low": LF_PATH}, ValueError),
+    ({"low": LF_PATH, "high": HF_PATH + "_mean"}, ValueError),
+])
+def test_invalid_band_roles_never_substitute_other_videos_or_block_moments(tmp_path, roles, exception):
+    with h5py.File(tmp_path / "selective.h5", "w") as hd:
+        hd["HD_parameters"] = json.dumps({"band_roles": roles})
+        for path in (LF_PATH, HF_PATH, "moment0"):
+            hd[path] = np.ones((1, 2, 3))
+        source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
+        assert source.moment0(required=True).shape == (1, 2, 3)
+        with pytest.raises(exception):
+            source.frequency_bands()
+
+
+def test_duplicate_legacy_extremes_require_declared_roles(tmp_path):
+    with h5py.File(tmp_path / "ambiguous.h5", "w") as hd:
+        for path in (LF_PATH, HF_PATH, "band_2_3000_9000"):
+            hd[path] = np.ones((1, 2, 3))
+        source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
+        with pytest.raises(ValueError, match="Ambiguous"):
+            source.frequency_bands()
+        hd["HD_parameters"] = json.dumps({"band_roles": {"low": LF_PATH, "high": HF_PATH}})
+        assert source.frequency_bands()[0].name == "/" + LF_PATH
 
 
 @pytest.mark.parametrize(

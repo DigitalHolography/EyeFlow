@@ -42,7 +42,11 @@ def initialize_acquisition_metadata(model: "OutputModel", hd: "PipelineInputSour
     else:
         values[schema.pixel_pitch_camera_m] = (
             np.asarray(pitch.xy_m),
-            {"unit": "m", "source": pitch.source, "axis_order": ["x", "y"]},
+            {
+                "unit": "m", "source": pitch.source, "axis_order": ["x", "y"],
+                "source_axis_order": pitch.hd_axis_order or "yx",
+                "source_axis_order_assumed": pitch.hd_axis_order is None,
+            },
         )
     try:
         frequency = source.sampling_frequency_hz()

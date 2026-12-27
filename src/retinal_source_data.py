@@ -30,6 +30,7 @@ class PixelPitch:
     x_m: float
     y_m: float
     optic_disc_height_pixels: float | None = None
+    hd_axis_order: str | None = None
 
     def __post_init__(self) -> None:
         values = np.asarray((self.x_m, self.y_m), dtype=np.float64)

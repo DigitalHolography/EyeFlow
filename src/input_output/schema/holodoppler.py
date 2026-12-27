@@ -20,7 +20,8 @@ HD_MOMENT2_PATH = "moment2"
 HD_MOMENT_NAME_PATTERN = re.compile(r"moment[0-9]+")
 HD_BAND_LF_PATH = "band_0_3000_9000"
 HD_BAND_HF_PATH = "band_1_9000_18000"
-HD_BAND_NAME_PATTERN = re.compile(r"band_[0-9]+_([0-9]+)_([0-9]+)")
+_BAND_BOUND = r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+HD_BAND_NAME_PATTERN = re.compile(rf"band_[0-9]+_({_BAND_BOUND})_({_BAND_BOUND})")
 HD_SPECTOGRAMS_PATH = "spectrograms"
 HD_MOMENT0_PATHS = (HD_MOMENT0_PATH, "M0")
 HD_MOMENT2_PATHS = (HD_MOMENT2_PATH, "M2")
@@ -37,6 +38,8 @@ HD_OUTPUT_PASSTHROUGH_PATHS = (
     ("zernike_coefs_radians", "zernike_coefs_radians"),
 )
 HD_SAMPLING_FREQ_KEY = "sampling_freq"
+HD_SPECTRAL_SAMPLING_FREQ_KEY = "spectral_sampling_freq_hz"
+HD_SKIP_EVERY_KEY = "skip_every"
 HD_BATCH_STRIDE_KEY = "batch_stride"
 HD_PARAMETERS_KEY = "HD_parameters"
 HD_BATCH_SIZE_KEY = "batch_size"
@@ -110,7 +113,7 @@ class HolodopplerSource(TypedSource):
                             kinds="iuf", ignore_groups=True)
 
     def frequency_bands(self):
-        """Return the first/last PSD videos sorted by numeric frequency bounds."""
+        """Read the declared PSD pair or infer legacy roles from numeric bounds."""
 
         return self._cached_frequency_bands if self._cache_parameters else self._resolve_frequency_bands()
 
@@ -118,18 +121,46 @@ class HolodopplerSource(TypedSource):
     def _cached_frequency_bands(self):
         return self._resolve_frequency_bands()
 
-    def _resolve_frequency_bands(self):
+    @staticmethod
+    def _band_bounds(path: str) -> tuple[float, float]:
+        match = HD_BAND_NAME_PATTERN.fullmatch(path)
+        if match is None:
+            raise ValueError(f"Invalid HD frequency-band path {path!r}.")
+        low, high = map(float, match.groups())
+        if not (0 <= low < high < np.inf):
+            raise ValueError(f"Invalid HD frequency bounds in {path!r}.")
+        return low, high
+
+    def _band_paths(self) -> tuple[str, str]:
+        parameters = self._parameters() or {}
+        if "band_roles" in parameters:
+            roles = parameters["band_roles"]
+            if not isinstance(roles, Mapping) or not all(
+                isinstance(roles.get(key), str) for key in ("low", "high")
+            ):
+                raise ValueError("HD_parameters.band_roles must name both low and high datasets.")
+            low, high = roles["low"], roles["high"]
+            if self._band_bounds(low) >= self._band_bounds(high):
+                raise ValueError("HD_parameters.band_roles must specify distinct, ordered ranges.")
+            # A selective export may lack a declared band. Never substitute another range.
+            return low, high
 
         bands = []
+        wrong_rank = None
         for path in self._reader.keys():
-            match = HD_BAND_NAME_PATTERN.fullmatch(path)
-            if match is None:
+            if not HD_BAND_NAME_PATTERN.fullmatch(path):
                 continue
-            if not is_dataset(self._reader.get(path)):
+            dataset = self._reader.get(path)
+            if not is_dataset(dataset):
                 continue
-            bands.append((int(match[1]), int(match[2]), path))
+            if dataset.ndim != 3:
+                wrong_rank = path
+                continue
+            bands.append((self._band_bounds(path), path))
         bands.sort()
         if len(bands) < 2:
+            if wrong_rank is not None:
+                raise ValueError(f"HD /{wrong_rank} is not a 3-D frequency-band video.")
             source = str(self.filename or "<unknown HD source>")
             raise KeyError(
                 "velocity_estimation_method='frequency_bands' requires at least "
@@ -137,9 +168,14 @@ class HolodopplerSource(TypedSource):
                 f"found {len(bands)} in HD source file {source!r}."
             )
 
-        low_path, high_path = bands[0][2], bands[-1][2]
-        low_frequency = self._reader.dataset(low_path, required=True, ndim=3, kinds="iufc")
-        high_frequency = self._reader.dataset(high_path, required=True, ndim=3, kinds="iufc")
+        if bands[0][0] == bands[1][0] or bands[-2][0] == bands[-1][0]:
+            raise ValueError("Ambiguous HD frequency-band extrema require explicit band_roles.")
+        return bands[0][1], bands[-1][1]
+
+    def _resolve_frequency_bands(self):
+        low_path, high_path = self._band_paths()
+        low_frequency = self._reader.dataset(low_path, required=True, ndim=3, kinds="iuf")
+        high_frequency = self._reader.dataset(high_path, required=True, ndim=3, kinds="iuf")
         if tuple(low_frequency.shape) != tuple(high_frequency.shape):
             raise ValueError(
                 "HoloDoppler frequency-band datasets must have identical "
@@ -158,6 +194,39 @@ class HolodopplerSource(TypedSource):
         if frequency is None or not np.isfinite(frequency) or frequency <= 0:
             raise ValueError("HoloDoppler sampling_freq must be a positive finite frequency in Hz.")
         return float(frequency)
+
+    def spectral_sampling(self, camera_hz: float) -> tuple[float, dict[str, object]]:
+        """Resolve the FFT sample rate without changing the inter-batch timing."""
+        parameters = self._parameters() or {}
+        # Use the embedded calibration as a unit. A stale sidecar must not override it.
+        embedded = HD_SKIP_EVERY_KEY in parameters or HD_SPECTRAL_SAMPLING_FREQ_KEY in parameters
+        metadata = parameters if embedded else self._config
+        skip = metadata.get(HD_SKIP_EVERY_KEY)
+        if skip is None:
+            skip = 1
+        if isinstance(skip, bool) or not isinstance(skip, int) or skip < 1:
+            raise ValueError("HD skip_every must be null or a positive integer.")
+        expected = camera_hz / skip
+        attrs = {
+            "camera_sampling_frequency_hz": camera_hz,
+            "calibration_source": f"/{HD_PARAMETERS_KEY}" if embedded else HD_CONFIG_FILENAME,
+        }
+        if HD_SKIP_EVERY_KEY in metadata or HD_SPECTRAL_SAMPLING_FREQ_KEY not in metadata:
+            attrs[HD_SKIP_EVERY_KEY] = skip
+        if HD_SPECTRAL_SAMPLING_FREQ_KEY not in metadata:
+            if HD_SKIP_EVERY_KEY not in metadata:
+                attrs["calibration_source"] = "legacy_no_decimation"
+            return expected, {**attrs, "calibration_method": "camera_rate_divided_by_skip_every"}
+
+        explicit = metadata[HD_SPECTRAL_SAMPLING_FREQ_KEY]
+        if (
+            isinstance(explicit, bool) or not isinstance(explicit, (int, float))
+            or not np.isfinite(explicit) or not 0 < explicit <= camera_hz * (1 + 1e-6)
+        ):
+            raise ValueError("HD spectral_sampling_freq_hz must be positive and within the camera rate.")
+        if HD_SKIP_EVERY_KEY in metadata and not np.isclose(explicit, expected, rtol=1e-6, atol=0):
+            raise ValueError("HD spectral_sampling_freq_hz disagrees with sampling_freq / skip_every.")
+        return float(explicit), {**attrs, "calibration_method": HD_SPECTRAL_SAMPLING_FREQ_KEY}
 
     def timing(self) -> HolodopplerTiming:
         return self._cached_timing if self._cache_parameters else self._resolve_timing()
@@ -201,11 +270,13 @@ class HolodopplerSource(TypedSource):
         bounds_available = all(
             isinstance(value, (int, float, np.integer, np.floating))
             and not isinstance(value, (bool, np.bool_))
-            and np.isfinite(value) and 0 <= value <= 1
+            and np.isfinite(value) and 0 <= value <= 0.5
             for value in (start, end)
         )
-        if not bounds_available:
+        if start is None or end is None:
             start, end = 0.0, 0.5
+        elif not bounds_available or start >= end:
+            raise ValueError("HD spectrogram frequency bounds must satisfy 0 <= start < end <= 0.5.")
         start, end = float(start), float(end)
         start_index, end_index = int(fft_bin_count * start), int(fft_bin_count * end)
         selected_count = end_index + max(0, fft_bin_count - (start_index + fft_bin_count // 2))
@@ -242,7 +313,7 @@ class HolodopplerSource(TypedSource):
         }
 
     def pixel_pitch(self) -> PixelPitch:
-        """Return the native ``(x, y)`` pixel pitch from ``HD_parameters``."""
+        """Normalize HoloDoppler's camera pitch to EyeFlow's (x, y) order."""
 
         return self._cached_pixel_pitch if self._cache_parameters else self._resolve_pixel_pitch()
 
@@ -260,8 +331,13 @@ class HolodopplerSource(TypedSource):
             raise KeyError("HD_parameters does not contain 'pixel_pitch'.")
         values = np.asarray(parameters["pixel_pitch"], dtype=np.float64).reshape(-1)
         if values.size != 2:
-            raise ValueError("HD_parameters['pixel_pitch'] must contain exactly two (x, y) values.")
-        return PixelPitch(values[0], values[1])
+            raise ValueError("HD_parameters['pixel_pitch'] must contain exactly two values.")
+        # Legacy HD resolves both .holo and .cine camera pitches in (y, x) order.
+        order = parameters.get("pixel_pitch_order", "yx")
+        if order not in ("yx", "xy"):
+            raise ValueError("HD_parameters.pixel_pitch_order must be 'yx' or 'xy'.")
+        x, y = values[::-1] if order == "yx" else values
+        return PixelPitch(x, y, hd_axis_order=parameters.get("pixel_pitch_order"))
 
     def _parameters(self) -> Mapping[str, object] | None:
         if self._cache_parameters and hasattr(self, "_cached_parameters"):

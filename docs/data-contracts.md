@@ -44,11 +44,18 @@ The external aliases belong to `schema/holodoppler.py`:
 |---|---|---|
 | Zeroth and second moments | `/moment0`, `/moment2` (legacy `/M0`, `/M2`) | Moments velocity |
 | Flat-field zeroth moment | `/moment0ff` (legacy `/M0FF`) | Optional gap and spatial-gradient analyses and vessel velocity map backgrounds |
-| LF and HF bands | `/band_<i>_<n>_<m>` | Band-ratio velocity; first and last numeric ranges |
+| LF and HF bands | `/band_<i>_<n>_<m>` | Band-ratio velocity from declared or legacy frequency ranges |
 | Spectral video | `/spectrograms` | Optional shared spectral analysis |
 | Registration and Zernike metadata | `/registration`, `/zernike_coefs_radians` | Optional pass-through |
 
-Band videos must have the same 3-D shape and finite numeric samples. The
+EyeFlow uses `HD_parameters.band_roles.low` and `.high` when declared. Each
+names a root video such as `band_0_3000.0_6000.5`. A missing or malformed
+declared pair blocks the band workflow, even if other bands remain available.
+Legacy files use the lowest and highest numeric (lower, upper) pairs among
+exactly named 3-D videos. The index and export order have no priority.
+Duplicate extreme ranges require explicit roles. Projections are excluded.
+
+Band videos must have the same 3-D shape and finite real samples. The
 velocity estimator replaces finite negative LF/HF samples with zero in each
 working chunk and warns; source data is unchanged. Zero LF gives ratio zero.
 
@@ -62,18 +69,31 @@ differ from moment and DV dimensions. Gap support is resized to the spectral
 apply this support in native HD coordinates; published segmentation uses the
 EyeFlow orientation below.
 
-Frequency calibration uses HD `batch_size` as the FFT length, `sampling_freq`,
-and HD's selected frequency range and binning. The signed bin table remains in
+The camera rate `sampling_freq` is stored in `/Meta/SamplingFrequencyHz/value`.
+The frame interval stays `batch_stride / sampling_freq` seconds, including
+when HD decimates samples within each batch. For calibrated spectrograms,
+`/Meta/SpectralSamplingFrequencyHz/value` records the effective FFT rate.
+EyeFlow reads `spectral_sampling_freq_hz` or derives it as the camera rate
+divided by `skip_every` (one for a missing or null step). When both fields
+exist, rates must agree within a relative tolerance of 10⁻⁶. Embedded HD
+calibration takes precedence over a sidecar. Unmarked legacy files with
+neither field retain the camera rate.
+
+The FFT rate, HD `batch_size`, selected frequency range and binning determine
+signed bin centers and the spacing used by pooled and per-phase spectral
+areas. The signed bin table remains in
 export order, positive bins followed by negative bins. If selection bounds are
 missing, use the full FFT range `(start=0, end=0.5)`; do not infer a crop from
 output bin count. `calculations/math/frequency.py` owns the conversion. Invalid
 calibration omits calibrated tables, metrics, and frequency figures while
 retaining available power spectra.
 
-Frame interval is `batch_stride / sampling_freq` seconds. The HD `pixel_pitch`
-JSON value is `[x, y]` in metres and is exported to `/Meta/PixelPitchCamera_m`
-when available. EyeFlow requires approximately equal axis values when using
-the HD pitch for retinal measurements.
+HD `pixel_pitch` is in metres. EyeFlow accepts `pixel_pitch_order` of `yx`
+or `xy` and assumes `yx` for unmarked files, matching HD's HOLO and CINE
+readers. Older external writers using x first must declare `xy`. EyeFlow
+publishes `/Meta/PixelPitchCamera_m` in `[x, y]` order, recording
+`source_axis_order` and `source_axis_order_assumed`. The scalar retinal
+calibration still requires approximately equal axes when based on HD pitch.
 
 ## DV source and spatial alignment
 
