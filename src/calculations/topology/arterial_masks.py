@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-from numbers import Integral
+from numbers import Real
 
 import numpy as np
+from scipy import ndimage as ndi
 
-from .morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX, erode_background_mask
 from .segments import SegmentTopology
+
+WALL_RADIUS_PX = 1.3
+SUBPIXELS_PER_AXIS = 10
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,16 @@ class ArterialMasks:
     rv: np.ndarray
     wall_left: np.ndarray
     wall_right: np.ndarray
+    wall_coverage: np.ndarray
+    radius_px: float
+
+    @cached_property
+    def wall_weights(self) -> np.ndarray:
+        """Fractional areas in exactly the same order as the bilateral indices."""
+        weights = np.empty(self.rv.shape, dtype=object)
+        for index in np.ndindex(weights.shape):
+            weights[index] = self.wall_coverage.ravel()[self.wall[index]]
+        return weights
 
     @cached_property
     def wall(self) -> np.ndarray:
@@ -36,6 +49,43 @@ class ArterialMasks:
         return combined
 
 
+def _wall_coverage(artery: np.ndarray, radius_px: float) -> np.ndarray:
+    """Area removed by disk erosion of a union of native pixel squares.
+
+    Sample 10×10 centers per pixel. At each center the disk must fit inside
+    the lumen. Group identical sets of intersected squares to run only native
+    image erosions, avoiding a 100× enlarged image or resampling the powers.
+    """
+    half = int(np.ceil(radius_px))
+    offsets = np.arange(-half, half + 1)
+    centers = (np.arange(SUBPIXELS_PER_AXIS) + 0.5) / SUBPIXELS_PER_AXIS - 0.5
+    # Squared distance from a sample to each neighboring unit interval.
+    d2 = np.maximum(0, np.abs(centers[:, None] - offsets) - 0.5) ** 2
+    disks = d2[:, None, :, None] + d2[None, :, None, :] < radius_px ** 2
+    footprints, counts = np.unique(
+        disks.reshape(-1, offsets.size, offsets.size), axis=0, return_counts=True,
+    )
+    removed = np.zeros(artery.shape, dtype=np.float32)
+    for footprint, count in zip(footprints, counts):
+        # The field boundary is not an observed vessel wall.
+        retained = ndi.binary_erosion(artery, structure=footprint, border_value=1)
+        removed[artery & ~retained] += count
+    return removed / SUBPIXELS_PER_AXIS ** 2
+
+
+def _wall_labels(artery: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Recover the exterior arterial pixel layer cleared by branch watershed.
+
+    Keep the RV labels intact. For I only, assign an unlabeled boundary
+    pixel if all adjacent labeled arterial pixels agree on the branch.
+    Never grow through a branch split, across a gap, or outside the artery.
+    """
+    rim = artery & (labels == 0) & ~ndi.binary_erosion(artery, border_value=1)
+    highest = ndi.maximum_filter(labels, size=3)
+    lowest = ndi.minimum_filter(np.where(labels > 0, labels, np.inf), size=3)
+    return np.where(rim & (highest == lowest), highest, labels)
+
+
 def _wall_sides(
     candidates: np.ndarray,
     artery: np.ndarray,
@@ -43,7 +93,7 @@ def _wall_sides(
     labels: np.ndarray,
     branch_id: int,
     rotation_degrees: float,
-    radius_px: int,
+    reach: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Accept lateral edges backed by a core on the same anatomical branch."""
     if not candidates.size or not np.isfinite(rotation_degrees):
@@ -53,7 +103,7 @@ def _wall_sides(
     # (cos(theta), sin(theta)) in native (x, y). Inspect native pixels only.
     theta = np.deg2rad(rotation_degrees)
     right_xy = np.array([np.cos(theta), np.sin(theta)])
-    offsets = np.rint(np.arange(1, radius_px + 1)[:, None] * right_xy).astype(np.intp)
+    offsets = np.rint(np.arange(1, reach + 1)[:, None] * right_xy).astype(np.intp)
     y, x = np.unravel_index(candidates, artery.shape)
     height, width = artery.shape
 
@@ -68,8 +118,9 @@ def _wall_sides(
             inside = np.flatnonzero(active)
             coords = yy[inside], xx[inside]
             exits[inside] = ~artery[coords]
-            active[inside] &= ~exits[inside]
-            reaches_core[inside] |= core[coords] & (labels[coords] == branch_id)
+            same_branch = labels[coords] == branch_id
+            active[inside] &= ~exits[inside] & same_branch
+            reaches_core[inside] |= core[coords] & same_branch
             active[inside] &= ~reaches_core[inside]
         return exits, reaches_core
 
@@ -83,7 +134,7 @@ def build_arterial_masks(
     artery_mask: np.ndarray,
     rotation_degrees: np.ndarray,
     *,
-    radius_px: int = DEFAULT_BACKGROUND_MASK_RADIUS_PX,
+    radius_px: float = WALL_RADIUS_PX,
 ) -> ArterialMasks:
     """Intersect the full arterial lumen and its inner edge with each segment.
 
@@ -93,8 +144,9 @@ def build_arterial_masks(
     have an eroded core on the opposite side. Unresolved directions or narrow
     vessels retain their lumen samples, with no bilateral inner reference.
     """
-    if isinstance(radius_px, bool) or not isinstance(radius_px, Integral) or radius_px < 1:
-        raise ValueError("radius_px must be a positive integer.")
+    if (isinstance(radius_px, bool) or not isinstance(radius_px, Real)
+            or not np.isfinite(radius_px) or radius_px <= 0):
+        raise ValueError("radius_px must be finite and positive.")
     artery = np.asarray(artery_mask, dtype=bool)
     labels = np.asarray(topology.labels)
     annuli = np.asarray(topology.annulus_masks, dtype=bool)
@@ -114,16 +166,19 @@ def build_arterial_masks(
     rv = np.empty(shape, dtype=object)
     left = np.empty(shape, dtype=object)
     right = np.empty(shape, dtype=object)
-    core = erode_background_mask(artery, int(radius_px))
-    inner = (artery ^ core).ravel()
+    coverage = _wall_coverage(artery, radius_px)
+    core = artery & (coverage == 0)
+    wall_labels = _wall_labels(artery, labels)
+    # Include partial pixels on diagonal edges when tracing to an intact core.
+    reach = int(np.ceil(radius_px + np.sqrt(2)))
     for k, branch_id in enumerate(branches):
         branch = np.flatnonzero(artery & (labels == branch_id))
-        y, x = np.unravel_index(branch, artery.shape)
+        edge = np.flatnonzero((coverage > 0) & (wall_labels == branch_id))
         for r, annulus in enumerate(annuli):
-            pixels = branch[annulus[y, x]]
-            rv[k, r] = pixels
+            rv[k, r] = branch[annulus.ravel()[branch]]
+            candidates = edge[annulus.ravel()[edge]] if rv[k, r].size else edge[:0]
             left[k, r], right[k, r] = _wall_sides(
-                pixels[inner[pixels]], artery, core, labels, int(branch_id),
-                rotations[r, k], int(radius_px),
+                candidates, artery, core, wall_labels, int(branch_id),
+                rotations[r, k], reach,
             )
-    return ArterialMasks(rv, left, right)
+    return ArterialMasks(rv, left, right, coverage, float(radius_px))

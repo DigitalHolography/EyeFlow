@@ -43,6 +43,7 @@ BRANCH_LABELS = "native_branch_labels"
 SEGMENT_FIELDS = (
     "segment_center_x_px", "segment_center_y_px", "lumen_pixel_count",
     "wall_left_pixel_count", "wall_right_pixel_count",
+    "wall_left_area_px2", "wall_right_area_px2",
 )
 PHASE = "t"
 DURATIONS = "beat_duration_s"

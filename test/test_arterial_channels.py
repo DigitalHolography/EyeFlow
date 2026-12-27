@@ -49,6 +49,98 @@ def test_power_means_precede_roots_and_ratios_in_native_coordinates():
         np.testing.assert_array_equal(video, original)
 
 
+def _unit_weights(inner):
+    weights = np.empty_like(inner)
+    for index, pixels in np.ndenumerate(inner):
+        weights[index] = np.ones(pixels.size)
+    return weights
+
+
+def test_fractional_coverage_weights_only_inner_powers_before_roots_and_ratios():
+    videos, options = _case()
+    # Reverse the index order to ensure sorting does not detach weights from pixels.
+    options["i_mask"][0, 0] = np.array([11, 8])
+    weights = _unit_weights(options["i_mask"])
+    baseline = compute_arterial_channels(*videos, **options)
+    full = compute_arterial_channels(*videos, **options, i_weights=weights)
+    for name in baseline.per_beat:
+        np.testing.assert_array_equal(full.per_beat[name], baseline.per_beat[name])
+
+    weights[0, 0] = np.array([0.3, 1.0])
+    result = compute_arterial_channels(*videos, **options, i_weights=weights, chunk_frames=1)
+    expected_sigma = np.sqrt((0.3 * 48 + 3) / (1.3 * 3))
+    expected_ratio = (0.3 * 8 + 5) / (0.3 * 8 + 1)
+    np.testing.assert_allclose(result.per_beat["sigma_I"][:, :, 0, 0], expected_sigma)
+    np.testing.assert_allclose(result.per_beat["R_I"][:, :, 0, 0], expected_ratio)
+    for name in ("R_I", "sigma_I"):
+        assert np.isnan(result.per_beat[name][:, :, 0, 1]).all()
+        np.testing.assert_array_equal(result.per_beat[name][:, :, 1], baseline.per_beat[name][:, :, 1])
+    for name in ("sigma", "R", "sigma_bkg", "R_bkg"):
+        np.testing.assert_array_equal(result.per_beat[name], baseline.per_beat[name])
+    np.testing.assert_array_equal(result.t, baseline.t)
+    np.testing.assert_array_equal(result.beat_duration_s, baseline.beat_duration_s)
+    np.testing.assert_array_equal(weights[0, 0], [0.3, 1.0])
+    np.testing.assert_array_equal(options["i_mask"][0, 0], [11, 8])
+
+
+@pytest.mark.parametrize("bad", [
+    [0, 1], [-0.1, 1], [1.01, 1], [np.nan, 1], [np.inf, 1], [1j, 1], [True, False],
+    [1], [[0.5, 1]], [],
+])
+def test_invalid_inner_coverage_rejected(bad):
+    videos, options = _case()
+    weights = _unit_weights(options["i_mask"])
+    weights[0, 0] = np.asarray(bad)
+    with pytest.raises(ValueError, match="coverage weight"):
+        compute_arterial_channels(*videos, **options, i_weights=weights)
+
+
+def test_weighted_inner_grid_requires_unique_pixels_within_lumen():
+    videos, options = _case()
+    weights = _unit_weights(options["i_mask"])
+    with pytest.raises(ValueError, match="mask grid"):
+        compute_arterial_channels(*videos, **options, i_weights=weights[:, :1])
+    for indices, error in (([8, 8], "unique"), ([8, 20], "inside"), ([8, 35], "outside")):
+        options["i_mask"][0, 0] = np.array(indices)
+        with pytest.raises(ValueError, match=error):
+            compute_arterial_channels(*videos, **options, i_weights=weights)
+
+
+def test_unlabelled_arterial_rim_contributes_only_to_inner_powers():
+    videos, options = _case()
+    options["background_mask"].flat[12] = True
+    artery = options["background_mask"].copy()
+    baseline = compute_arterial_channels(*videos, **options)
+    options["i_mask"][0, 0] = np.array([12, 8])
+    weights = _unit_weights(options["i_mask"])
+    weights[0, 0] = np.array([0.3, 1.0])
+    with pytest.raises(ValueError, match="arterial segment"):
+        compute_arterial_channels(*videos, **options, i_weights=weights)
+
+    result = compute_arterial_channels(*videos, **options, i_weights=weights, artery_mask=artery)
+    np.testing.assert_allclose(result.per_beat["sigma_I"][:, :, 0, 0], np.sqrt((0.3 * 12 + 3) / (1.3 * 3)))
+    np.testing.assert_allclose(result.per_beat["R_I"][:, :, 0, 0], (0.3 * 10 + 5) / (0.3 * 4 + 1))
+    for name in ("sigma", "R", "sigma_bkg", "R_bkg"):
+        np.testing.assert_array_equal(result.per_beat[name], baseline.per_beat[name])
+
+
+def test_full_artery_and_background_must_cover_both_lumen_and_inner_rim():
+    videos, options = _case()
+    options["i_mask"][0, 0] = np.array([12, 8])
+    options["background_mask"].flat[12] = True
+    artery = options["background_mask"].copy()
+    for malformed in (artery.T, artery.astype(np.uint8)):
+        with pytest.raises(ValueError, match="Artery mask must be Boolean"):
+            compute_arterial_channels(*videos, **options, artery_mask=malformed)
+    for pixel in (9, 12):  # RV only, then I only
+        missing = artery.copy()
+        missing.flat[pixel] = False
+        with pytest.raises(ValueError, match="inside the artery mask"):
+            compute_arterial_channels(*videos, **options, artery_mask=missing)
+        with pytest.raises(ValueError, match="Background interpolation mask"):
+            compute_arterial_channels(*videos, **{**options, "background_mask": missing}, artery_mask=artery)
+
+
 @pytest.mark.parametrize("chunk", [1, 2, 5, 8])
 def test_unequal_beats_interpolate_powers_once_per_chunk_before_nonlinear_operations(chunk):
     videos, options = _case()

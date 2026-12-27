@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from calculations.arterial_channels import ArterialChannels
-from calculations.topology.arterial_masks import ArterialMasks
+from calculations.topology.arterial_masks import ArterialMasks, SUBPIXELS_PER_AXIS
 from calculations.topology.morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX
 from input_output.schema import EyeFlowOutputPaths
 from input_output.schema.arterial_inputs import ArterialPowers, BAND_LIMITS_HZ, CHANNEL_UNITS
@@ -22,19 +22,28 @@ def _support(masks: ArterialMasks, shape: tuple[int, int]) -> dict[str, tuple]:
                        ("wall_right", masks.wall_right)):
         count = np.empty(grid.shape, dtype=np.int32)
         support = np.zeros(shape, dtype=bool)
+        area = np.zeros(grid.shape, dtype=np.float64)
         for index in np.ndindex(grid.shape):
             pixels = grid[index]
             count[index] = pixels.size
             support.flat[pixels] = True
-            if name == "lumen" and pixels.size:
+            if name != "lumen":
+                area[index] = masks.wall_coverage.ravel()[pixels].sum(dtype=np.float64)
+            elif pixels.size:
                 y, x = np.unravel_index(pixels, shape)
                 center_x[index] = x.mean()
                 center_y[index] = shape[0] - 1 - y.mean()
+        if name != "lumen":
+            outputs[name + "_area_px2"] = area, {"dimDesc": ["k", "r"], "unit": "px^2"}
         outputs[name + "_pixel_count"] = count, {"dimDesc": ["k", "r"], "unit": "px"}
         outputs[name + "_mask"] = serialize_spatial_image(support), {
             "dimDesc": ["x", "y"], "origin": "lower_left",
             "support": "union of sampled segments in the HD frame",
         }
+    outputs["wall_coverage"] = serialize_spatial_image(masks.wall_coverage), {
+        "dimDesc": ["x", "y"], "origin": "lower_left", "unit": "1",
+        "definition": "fraction of each native arterial pixel in the strip before side selection",
+    }
     for axis, center in (("x", center_x), ("y", center_y)):
         outputs[f"segment_center_{axis}_px"] = center, {
             "dimDesc": ["k", "r"], "unit": "px", "origin": "lower_left", "index_base": 0,
@@ -54,11 +63,12 @@ def pack_arterial_channels(
     root = EyeFlowOutputPaths.active().arterial_channels_root
     outputs = _support(masks, powers.moment0.shape[1:])
     for name, unit in CHANNEL_UNITS.items():
+        mean = "coverage-weighted pixel means" if name.endswith("_I") else "equal pixel means"
         outputs[name] = signals.per_beat[name], {
             "dimDesc": ["t", "b", "k", "r"], "unit": unit,
             "region": {"bkg": "interpolated lumen", "I": "bilateral inner strips"}.get(
                 name.partition("_")[2], "lumen"),
-            "reduction": "equal pixel means, linear phase interpolation of powers, then root or ratio",
+            "reduction": f"{mean}, linear phase interpolation of powers, then root or ratio",
             "definition": ("sqrt(mean M2 / full-field mean M0) / 1000" if name.startswith("sigma")
                            else "mean high-band PSD / mean low-band PSD"),
             "source_paths": [video.name for video in (
@@ -70,8 +80,10 @@ def pack_arterial_channels(
         "frame_interval_s": (powers.frame_interval_s, {"unit": "s"}),
         "spectral_rate_hz": (powers.spectral_rate_hz, {"unit": "Hz"}),
         "suspected_missed_beat": (missed, {"dimDesc": ["b"], "action": "channels missing"}),
-        "wall_radius_px": (DEFAULT_BACKGROUND_MASK_RADIUS_PX, {
+        "wall_radius_px": (masks.radius_px, {
             "unit": "px", "definition": "disk erosion of full artery before segment clipping",
+            "subpixels_per_axis": SUBPIXELS_PER_AXIS,
+            "rim": "include unlabeled arterial edge pixels adjoining a single branch",
             "tracking": "fixed in HD coordinates, requires prior registration, no local tracking",
         }),
         "background_dilation_px": (DEFAULT_BACKGROUND_MASK_RADIUS_PX, {

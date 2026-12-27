@@ -66,6 +66,13 @@ def _recording(tmp_path: Path, centers=(23, 86, 154, 222)) -> HoloRunLayout:
 
 def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_service):
     layout = _recording(tmp_path)
+    # Give the first and second rows distinct powers. Binary rounding to
+    # either one or two pixels would produce a different result.
+    with h5py.File(layout.hd_h5, "r+") as hd:
+        for y in (28, 36):
+            hd["moment2"][:, y, 24:76] = 6000 ** 2
+            hd[LOW][:, y, 24:76] = 2
+            hd[HIGH][:, y, 24:76] = 3
     catalog, _ = load_pipeline_catalog()
     plan = PipelineDAG(catalog).resolve_targets(["arterial_channels"])
     assert not next(item for item in catalog if item.name == "arterial_channels").default_selected
@@ -102,12 +109,24 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
             assert (result[f"wall_{side}_pixel_count"][()][valid] > 0).all()
         rv = result["sigma"][()][:, :, valid]
         assert rv.max() > 12 and rv.min() >= 10
-        np.testing.assert_allclose(result["sigma_I"][()][:, :, valid], rv, rtol=1e-6)
+        assert result["wall_radius_px"][()] == pytest.approx(1.3)
+        assert result["background_dilation_px"][()] == 2
+        np.testing.assert_allclose(result["wall_coverage"][50, 27:36], [1, .3, 0, 0, 0, 0, 0, .3, 1])
+        x = result["segment_center_x_px"][()]
+        straight = valid & (x > 40) & (x < 60)
+        for side in ("left", "right"):
+            area = result[f"wall_{side}_area_px2"][()]
+            count = result[f"wall_{side}_pixel_count"][()]
+            straight &= np.isclose(area, .65 * count)  # equally many pixels in both rows
+        assert straight.any()
+        expected = np.sqrt((36 + .3 * result["sigma"][()][:, :, straight] ** 2) / 1.3)
+        np.testing.assert_allclose(result["sigma_I"][()][:, :, straight], expected, rtol=1e-6)
         np.testing.assert_allclose(result["sigma_bkg"][()][:, :, valid], 8)
         np.testing.assert_allclose(result["R_bkg"][()][:, :, valid], 2)
         ratio = result["R"][()][:, :, valid]
         assert ratio.max() > 4.9 and ratio.min() >= 4
-        np.testing.assert_allclose(result["R_I"][()][:, :, valid], ratio, rtol=1e-6)
+        expected = (3 + .3 * result["R"][()][:, :, straight]) / (2 + .3)
+        np.testing.assert_allclose(result["R_I"][()][:, :, straight], expected, rtol=1e-6)
 
 
 @pytest.fixture

@@ -56,13 +56,17 @@ def test_oblique_artery_reverses_sides_without_changing_bilateral_support() -> N
     topology = _topology(artery.astype(int), annulus)
     forward = build_arterial_masks(topology, artery, np.array([[135.]]))
     reverse = build_arterial_masks(topology, artery, np.array([[-45.]]))
-    expected_left = np.flatnonzero(artery & annulus[0] & (x - y >= 4))
-    expected_right = np.flatnonzero(artery & annulus[0] & (y - x >= 4))
+    expected_left = np.flatnonzero(artery & annulus[0] & (x - y >= 3))
+    expected_right = np.flatnonzero(artery & annulus[0] & (y - x >= 3))
     np.testing.assert_array_equal(forward.wall_left[0, 0], expected_left)
     np.testing.assert_array_equal(forward.wall_right[0, 0], expected_right)
     np.testing.assert_array_equal(reverse.wall_left[0, 0], expected_right)
     np.testing.assert_array_equal(reverse.wall_right[0, 0], expected_left)
     np.testing.assert_array_equal(forward.wall[0, 0], reverse.wall[0, 0])
+    np.testing.assert_array_equal(forward.wall_weights[0, 0], reverse.wall_weights[0, 0])
+    # The disk intersects a fraction of the third diagonal pixel layer.
+    partial = forward.wall_coverage[annulus[0] & (x - y == 3)]
+    assert np.all((partial > 0) & (partial < 1))
 
 
 def test_frame_edge_never_counts_as_an_observed_wall() -> None:
@@ -96,12 +100,17 @@ def test_real_sampling_plan_uses_exact_annuli_even_when_local_window_crops() -> 
     counts = np.vectorize(len, otypes=[int])(masks.rv)
     np.testing.assert_array_equal(counts, segment_mask_areas_pixels(plan.native))
     assert counts.max() > 9
-    # The watershed excludes unlabeled boundary pixels. Both internal strips remain.
-    assert masks.wall[0, 4].size > 0
-    for rv, wall in zip(masks.rv.flat, masks.wall.flat):
-        assert np.isin(wall, rv).all()
-        y, _ = np.unravel_index(wall, artery.shape)
-        assert np.isin(y, [39, 43]).all()
+    # The watershed removes the two exterior rows from RV. Recover those
+    # rows for I so the fractional layer does not become the only sample.
+    y, _ = np.unravel_index(masks.wall[0, 4], artery.shape)
+    np.testing.assert_array_equal(np.unique(y), [38, 39, 43, 44])
+    np.testing.assert_allclose(masks.wall_weights[0, 4], np.where(np.isin(y, [38, 44]), 1, .3))
+    for k, r in np.ndindex(masks.wall.shape):
+        wall = masks.wall[k, r]
+        assert artery.ravel()[wall].all()
+        assert plan.native.annulus_masks[r].ravel()[wall].all()
+        extra = np.setdiff1d(wall, masks.rv[k, r])
+        assert (plan.native.labels.ravel()[extra] == 0).all()
 
 
 def test_no_arteries_preserves_the_radius_axis() -> None:
@@ -111,7 +120,7 @@ def test_no_arteries_preserves_the_radius_axis() -> None:
     assert masks.rv.shape == masks.wall.shape == (0, 3)
 
 
-@pytest.mark.parametrize("radius", [-1, 0, 1.5, True])
+@pytest.mark.parametrize("radius", [-1, 0, np.nan, np.inf, "1.3", True])
 def test_invalid_erosion_radius(radius: object) -> None:
     artery = np.ones((9, 12), dtype=bool)
     with pytest.raises(ValueError, match="radius_px"):
@@ -127,3 +136,32 @@ def test_wrong_image_and_rotation_axes_are_rejected() -> None:
         build_arterial_masks(topology, artery.T, np.zeros((3, 1)))
     with pytest.raises(ValueError, match="rotation_degrees"):
         build_arterial_masks(topology, artery, np.zeros((1, 3)))
+
+
+@pytest.mark.parametrize("radius", [1., 1.3, 1.5, 2.])
+def test_axis_aligned_strip_area_is_continuous_in_radius(radius):
+    artery = np.zeros((24, 21), dtype=bool)
+    artery[:, 6:15] = True
+    mask = build_arterial_masks(
+        _topology(artery.astype(int)), artery, np.zeros((1, 1)), radius_px=radius,
+    )
+    for side in (mask.wall_left, mask.wall_right):
+        weights = mask.wall_coverage.ravel()[side[0, 0]]
+        np.testing.assert_allclose(weights.sum(), 24 * radius, rtol=1e-6)
+    if radius == 1.3:
+        np.testing.assert_allclose(mask.wall_coverage[12, 6:15], [1, .3, 0, 0, 0, 0, 0, .3, 1])
+
+
+def test_ambiguous_unlabeled_rim_pixels_are_excluded():
+    artery = np.zeros((15, 21), dtype=bool)
+    artery[3:12] = True
+    labels = np.zeros_like(artery, dtype=int)
+    labels[4:11, :10] = 1
+    labels[4:11, 10:] = 2
+    mask = build_arterial_masks(
+        _topology(labels, branch_ids=(1, 2)), artery, np.full((1, 2), 90.),
+    )
+    for k in (0, 1):
+        y, x = np.unravel_index(mask.wall[k, 0], artery.shape)
+        rim = x[np.isin(y, [3, 11])]
+        assert rim.size and not np.isin(rim, [9, 10]).any()

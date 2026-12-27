@@ -64,10 +64,12 @@ local to a recording until the correspondence has been reviewed.
 ## How to read the measurements
 
 Each array has axes `(t,b,k,r)` for cardiac phase, beat, branch and radial
-position. One `(k,r)` selects a segment. Each frame uses the arithmetic mean
-over the indicated pixels. F is the full-field mean of M0, shared by all
-segments and all three spectral widths. L and H are the native low and high
-mean PSDs. The subscript BKG denotes local power interpolation.
+position. One `(k,r)` selects a segment. RV uses equal pixel weights.
+For I, each power mean is the sum of power times fractional strip coverage
+divided by the sum of those coverages across both walls. F is the full-field
+mean of M0, shared by all segments and all three spectral widths.
+L and H are the native low and high mean PSDs. The subscript BKG denotes
+local power interpolation.
 
 | Dataset | Value after spatial averaging and phase interpolation | Unit |
 |---|---|---|
@@ -84,13 +86,19 @@ temporal smoothing or beat averaging. The code linearly interpolates the
 mean powers and F to a common phase grid before division or square root.
 
 - **RV** covers the arterial pixels of a branch in its full radial annulus.
-- **I** pools the pixels of the two thin inner strips. EyeFlow erodes the
-  full artery with a two-pixel disk before cutting it into segments. It tests
-  each edge along the local transverse direction for an observed exterior
-  and an eroded core of the same branch on opposite sides. Both walls must
-  contribute. The mask is fixed in HD coordinates. It assumes prior
-  registration and does not track local pulsatile wall motion. Near-zero
-  velocity in these strips remains a hypothesis.
+- **I** uses a **1.3-pixel inward erosion** of the full DV arterial mask
+  before segment cuts. EyeFlow estimates the area removed from each pixel
+  by testing a disk at 10 × 10 subpixel centers. Along a horizontal or
+  vertical wall the first pixel contributes fully and the next contributes
+  30%. Oblique edges have fractional coverage determined by the local mask.
+  All powers remain on their native grid.
+- Branch watershed removes the outer pixel layer from RV. For I only, an
+  unlabeled arterial edge pixel can contribute when the neighboring labels
+  identify a single branch. Each side must face an observed exterior and
+  have a fully retained core of the same branch in the opposite direction.
+  Both sides must contribute. The mask is fixed in HD coordinates. It
+  assumes prior registration and does not track local pulsatile wall motion.
+  Near-zero velocity in these strips remains a hypothesis.
 - **BKG** fills each of M2, L and H separately with Telea interpolation
   (five-pixel radius), excluding arteries and veins dilated by two pixels
   and nonfinite samples. EyeFlow then takes the mean over the same RV pixels.
@@ -115,6 +123,11 @@ cannot provide arterial timing. At least two arterial boundaries are required.
   `*_pixel_count` arrays and `segment_center_x_px`, `segment_center_y_px`
   use `(k,r)`. The centers are zero-based pixels. `native_branch_labels`
   records the topology labels for the zero-based `branch_ids`.
+- `wall_radius_px` records the erosion radius. The `wall_coverage` image
+  gives fractional coverage before side selection. The `(k,r)` arrays
+  `wall_left_area_px2` and `wall_right_area_px2` sum the selected fractions
+  on each side. Pixel counts include every contributing pixel, even if it
+  contributes only partly. The background dilation stays at two pixels.
 - `valid_segments` indicates bilateral anatomical support. With one or both
   sides missing, the two inner channels remain NaN. Lumen and background
   samples can still be available. Check finite values separately for all six

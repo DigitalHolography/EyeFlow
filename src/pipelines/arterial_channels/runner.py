@@ -44,7 +44,8 @@ def _measure(ctx: PipelineContext) -> None:
     background = dilate_background_mask(vessels.artery | vessels.vein,
                                         DEFAULT_BACKGROUND_MASK_RADIUS_PX)
     signals = compute_arterial_channels(
-        *powers.videos, rv_mask=masks.rv, i_mask=masks.wall, background_mask=background,
+        *powers.videos, rv_mask=masks.rv, i_mask=masks.wall, i_weights=masks.wall_weights,
+        artery_mask=vessels.artery, background_mask=background,
         cycle_boundaries=boundaries, dt_seconds=powers.frame_interval_s,
     )
     # A suspected missed onset cannot safely be treated as one long heartbeat.
