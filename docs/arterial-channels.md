@@ -1,0 +1,122 @@
+# Beat-resolved arterial channels
+
+Select `arterial_channels` in the pipeline library to write six raw arterial
+signals once per acquisition to `/Processing/ArterialChannels` in the EyeFlow HDF5.
+The pipeline is off by default. EyeFlow resolves the topology and velocity
+dependencies automatically. Those dependencies provide geometry and timing.
+Use the default velocity setting (`both`) or select `doppler_moments`. With
+`bandratio` alone, the velocity reader must also recognize a usable band pair.
+
+## Run the export
+
+Use motion-registered HoloDoppler (HD) volumes with matching DopplerView (DV)
+segmentation. Check that the artery overlay follows the same lumen throughout
+each recording. Use the same eye, exposure, field and reconstruction settings
+for both conditions. For the 37 kHz protocol, check the 24 µs exposure and the
+256-sample FFT against the acquisition log. EyeFlow records the spectral grid.
+It cannot verify exposure or identical anatomy from array shapes.
+
+Configure HD to save the four power videos below. Example HD parameters in Hz
+for a 37 kHz acquisition are
+
+```json
+{
+  "sampling_freq": 37000,
+  "batch_size": 256,
+  "low_freq": 6000,
+  "high_freq": 18300,
+  "frequency_bands": [[3000, 9000], [9000, 18000]]
+}
+```
+
+- Save `moment0` and `moment2` for 6–18.3 kHz. If the primary moments use
+  another range, also save `moment0_range_i_6000_18300` and
+  `moment2_range_i_6000_18300` with the same index `i`. The primary moments
+  still provide beat timing. A recording containing only 6–18 kHz moments
+  requires re-rendering from the original data.
+- Save the two mean PSD videos `band_i_3000_9000` and `band_j_9000_18000`.
+  Extra bands are allowed. The exporter looks up the exact limits independent
+  of the band order and ignores precomputed pixel ratios.
+- All four videos and the timing moments must have the same `(frame,y,x)`
+  shape. Timing uses `batch_stride / sampling_freq` seconds per output frame.
+  Spectral calibration uses the effective sampling rate after `skip_every`
+  and the active FFT length (`welch_batch_size` when Welch is enabled).
+  The absolute frequency windows in kHz are 6 ≤ |f| ≤ 18.3 for moments,
+  3 ≤ |f| < 9 for low power and 9 ≤ |f| ≤ 18 for high power. HD excludes
+  upper edges. EyeFlow rejects a grid with a bin exactly at 18 or 18.3 kHz
+  because those bins cannot be recovered from the integrated videos.
+  The 37 kHz, 256-sample grid has neither collision.
+
+For a batch, list one acquisition path per line in `acquisitions.txt`.
+Use a fresh output directory because an EyeFlow run replaces its previous
+output directory. GUI and CLI runs check spectral settings and dataset headers
+for the whole batch before starting this export.
+
+```sh
+printf 'arterial_channels\n' > channels.txt
+eyeflow-cli --data acquisitions.txt --pipelines channels.txt --output new_results
+```
+
+To align the same arteries across B1 and post-squat acquisitions, follow the
+[reviewed pairing workflow](arterial-pairs.md). Branch and radius indices are
+local to a recording until the correspondence has been reviewed.
+
+## How to read the measurements
+
+Each array has axes `(t,b,k,r)` for cardiac phase, beat, branch and radial
+position. One `(k,r)` selects a segment. Each frame uses the arithmetic mean
+over the indicated pixels. F is the full-field mean of M0, shared by all
+segments and all three spectral widths. L and H are the native low and high
+mean PSDs. The subscript BKG denotes local power interpolation.
+
+| Dataset | Value after spatial averaging and phase interpolation | Unit |
+|---|---|---|
+| `sigma` | √(mean_RV(M2) / F) / 1000 | kHz |
+| `sigma_bkg` | √(mean_RV(M2_BKG) / F) / 1000 | kHz |
+| `sigma_I` | √(mean_I(M2) / F) / 1000 | kHz |
+| `R` | mean_RV(H) / mean_RV(L) | 1 |
+| `R_bkg` | mean_RV(H_BKG) / mean_RV(L_BKG) | 1 |
+| `R_I` | mean_I(H) / mean_I(L) | 1 |
+
+HD M2 uses squared Hz. Division by 1000 converts the resulting width to kHz.
+The six channels receive no gain, velocity conversion, background subtraction,
+temporal smoothing or beat averaging. The code linearly interpolates the
+mean powers and F to a common phase grid before division or square root.
+
+- **RV** covers the arterial pixels of a branch in its full radial annulus.
+- **I** pools the pixels of the two thin inner strips. EyeFlow erodes the
+  full artery with a two-pixel disk before cutting it into segments. It tests
+  each edge along the local transverse direction for an observed exterior
+  and an eroded core of the same branch on opposite sides. Both walls must
+  contribute. The mask is fixed in HD coordinates. It assumes prior
+  registration and does not track local pulsatile wall motion. Near-zero
+  velocity in these strips remains a hypothesis.
+- **BKG** fills each of M2, L and H separately with Telea interpolation
+  (five-pixel radius), excluding arteries and veins dilated by two pixels
+  and nonfinite samples. EyeFlow then takes the mean over the same RV pixels.
+
+## Timing and quality checks
+
+EyeFlow uses the steepest systolic upstroke of its primary arterial moment
+velocity as an onset proxy. The detector alone uses a 15 Hz low-pass filter.
+Check the boundaries on a pulse trace, especially after exercise. The steepest
+rise can follow the pulse foot. A venous fallback or a whole-record placeholder
+cannot provide arterial timing. At least two arterial boundaries are required.
+
+- `t` contains 97 samples at `j/97`, from zero through 96/97. Phase one
+  is the start of the next beat. `beat_start_frame` and `beat_stop_frame`
+  are zero-based consecutive upstroke indices. `beat_duration_s` is their
+  difference times `frame_interval_s`. Partial end beats are omitted.
+  An interval flagged by `suspected_missed_beat` keeps its position and
+  duration with all six signals set to NaN.
+- Inspect `lumen_mask`, `wall_left_mask` and `wall_right_mask` in EyeFlow's
+  lower-left `(x,y)` orientation. Each is the union across segments. Left and
+  right refer to the rotated sampling frame. The corresponding
+  `*_pixel_count` arrays and `segment_center_x_px`, `segment_center_y_px`
+  use `(k,r)`. The centers are zero-based pixels. `native_branch_labels`
+  records the topology labels for the zero-based `branch_ids`.
+- `valid_segments` indicates bilateral anatomical support. With one or both
+  sides missing, the two inner channels remain NaN. Lumen and background
+  samples can still be available. Check finite values separately for all six
+  channels. Empty supports, invalid powers and nonpositive denominators yield
+  NaN for the affected measurements.

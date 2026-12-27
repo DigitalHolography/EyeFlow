@@ -265,6 +265,13 @@ dimensionless velocity metadata is invalid.
 A failed method does not erase the other's accepted products; run status and
 failure attributes identify partial results.
 
+## Arterial channels
+
+The optional [arterial export](arterial-channels.md) writes one shared
+`/Processing/ArterialChannels` group per acquisition. Its six `(t,b,k,r)`
+datasets use native HD powers, exact study windows and shared arterial timing.
+[Cross-recording correspondence](arterial-pairs.md) requires a reviewed map.
+
 ## Blood-volume rate
 
 BVR uses the effective pitch in `/ImageFeatures/PixelPitchImage_m` for vessel

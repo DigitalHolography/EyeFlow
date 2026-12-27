@@ -106,6 +106,12 @@ Timing and pixel-pitch metadata are also required by calibrated products.
 See [data contracts](docs/data-contracts.md) for the main input/output rules;
 `src/input_output/schema/` owns exact paths and aliases.
 
+## Beat-resolved arterial measurements
+
+Select [arterial_channels](docs/arterial-channels.md) for the six lumen,
+background and inner-wall signals in the HDF5. The [pairing tool](docs/arterial-pairs.md)
+aligns reviewed B1 and post-squat segments while keeping beats separate.
+
 ## Velocity estimation
 
 Velocity runs attempt the methods selected in settings (both by default):

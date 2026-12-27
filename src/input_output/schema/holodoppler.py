@@ -10,6 +10,7 @@ from functools import cached_property
 from input_output.readers.nodes import is_dataset
 import numpy as np
 
+from .arterial_inputs import ArterialPowers, resolve_arterial_powers
 from .base import SourceFileLayout, TypedSource, scalar_from_value
 from retinal_source_data import HolodopplerTiming, PixelPitch
 
@@ -290,7 +291,15 @@ class HolodopplerSource(TypedSource):
             self._cached_parameters = parameters
         return parameters
 
+    def arterial_powers(self) -> ArterialPowers:
+        """Resolve the four native power videos required by the six-channel study."""
+        settings = self._parameters()
+        return resolve_arterial_powers(
+            self, self._reader, self._config if settings is None else settings,
+        )
+
     INPUTS = {
+        "arterial_powers": lambda source: source.arterial_powers().videos,
         "metadata": lambda source: source._reader.get(HD_PARAMETERS_KEY),
         "moment0": moment0,
         "moment2": moment2,

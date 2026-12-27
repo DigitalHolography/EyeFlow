@@ -239,6 +239,32 @@ class PipelineInputSource:
         return DopplerViewSource(self.h5, self.config, cache_small_arrays=True)
 
 
+def validate_arterial_export(path: Path, *, bandratio_only: bool) -> None:
+    """Check HD metadata and dataset headers before replacing previous EF output."""
+    try:
+        with h5py.File(path, "r") as hd:
+            source = PipelineInputSource(
+                RawH5SourceReader(h5file=hd, label="HD"),
+                load_h5_sidecar_config(hd, source="hd"),
+            )
+            adapter = source.as_holodoppler()
+            powers = adapter.arterial_powers()
+            if bandratio_only:
+                # The upstream velocity dependency may support fewer naming
+                # conventions than the exact study-window reader.
+                try:
+                    low, high = adapter.frequency_bands()
+                    if low.shape != powers.moment0.shape or high.shape != powers.moment0.shape:
+                        raise ValueError("Velocity bands must align with the primary moments.")
+                except (KeyError, TypeError, ValueError) as error:
+                    raise ValueError(
+                        "Band-ratio velocity inputs unavailable. Select doppler_moments "
+                        f"for arterial timing. {error}"
+                    ) from error
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Invalid arterial channel input {path}: {error}") from error
+
+
 def sidecar_dir_for_h5(h5_path: str | Path, folder_name: str) -> Path:
     """Return a sibling sidecar folder next to an exported HDF5 folder."""
     return Path(h5_path).parent.parent / folder_name
