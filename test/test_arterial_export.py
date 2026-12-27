@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from app_settings import UserSettings
+from calculations.topology.arterial_masks import ArterialMasks
 from input_output.output_manager import OutputManager
 from input_output.readers.h5 import RawH5SourceReader
 from input_output.runs.layout import HoloRunLayout
@@ -18,6 +19,7 @@ from pipeline_engine.execution.run_service import resolve_run_spec
 from pipeline_engine.execution.runtime import run_pipelines_to_output
 from pipeline_engine.planning.dag import PipelineDAG
 from pipelines import load_pipeline_catalog
+from pipelines.arterial_channels.outputs import _wall_qc_image
 
 SETTINGS = {
     "sampling_freq": 37000, "batch_stride": 370, "batch_size": 256,
@@ -117,6 +119,27 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
         expected_strip = [0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0]
         np.testing.assert_array_equal(strips[26:37], expected_strip)
         np.testing.assert_array_equal(result["wall_coverage"][50, 26:37], expected_strip)
+        qc = result["wall_qc_rgb"]
+        assert qc.dtype == np.uint8 and qc.shape == (64, 80, 3)
+        assert qc.attrs["CLASS"] == b"IMAGE"
+        assert qc.attrs["IMAGE_VERSION"] == b"1.2"
+        assert qc.attrs["IMAGE_SUBCLASS"] == b"IMAGE_TRUECOLOR"
+        assert qc.attrs["INTERLACE_MODE"] == b"INTERLACE_PIXEL"
+        for key in ("CLASS", "IMAGE_VERSION", "IMAGE_SUBCLASS", "INTERLACE_MODE"):
+            dtype = qc.attrs.get_id(key).get_type()
+            assert dtype.get_strpad() == h5py.h5t.STR_NULLTERM
+            assert dtype.get_size() == len(qc.attrs[key]) + 1
+        assert list(qc.attrs["dimDesc"]) == ["y", "x", "rgb"]
+        assert qc.attrs["origin"] == "upper_left"
+        assert qc.attrs["source_mask"] == DV_ARTERY_MASK_PATH
+        assert qc.attrs["wall_radius_px"] == 2.0
+        # The raster must recover the full raw mask even beyond sampled annuli.
+        with h5py.File(layout.dv_h5) as dv:
+            np.testing.assert_array_equal(qc[()].any(axis=2), dv[DV_ARTERY_MASK_PATH][()])
+        np.testing.assert_array_equal(qc[28:30, 50], [[0, 214, 245]] * 2)
+        np.testing.assert_array_equal(qc[30:35, 50], [[110, 110, 110]] * 5)
+        np.testing.assert_array_equal(qc[35:37, 50], [[255, 181, 35]] * 2)
+        np.testing.assert_array_equal(qc[43, 50], [0, 0, 0])  # vein
         # This annulus samples three pixels in each of the four rows.
         straight = valid & np.isclose(result["segment_center_x_px"][()], 46)
         assert straight.any()
@@ -253,3 +276,25 @@ def test_suspected_missed_beat_keeps_timing_but_marks_all_channels_missing(
             values = result[name][()]
             assert np.isnan(values[:, 2]).all()
             assert np.isfinite(values[:, [0, 1, 3]]).any(axis=(0, 2, 3)).all()
+
+
+def test_qc_shows_only_bilateral_samples_and_preserves_overlapping_sides():
+    # The third segment has one-sided evidence. Its pixel stays gray.
+    artery = np.zeros((3, 8), dtype=bool)
+    artery[1, 1:7] = True
+    left, right = np.empty((1, 3), dtype=object), np.empty((1, 3), dtype=object)
+    left[0] = [np.array([9]), np.array([10]), np.array([12])]
+    right[0] = [np.array([10]), np.array([11]), np.empty(0, dtype=int)]
+    masks = ArterialMasks(left, left, right, artery.astype(float) * .3, 2.)
+    overlay = _wall_qc_image(masks, artery)
+    rgb, attrs = overlay.data, overlay.attrs
+    palette = dict(zip(attrs["legend"], attrs["legend_rgb"], strict=True))
+    np.testing.assert_array_equal(rgb[1], [
+        palette["background"], palette["left"], palette["both sides across segments"],
+        palette["right"], palette["artery"], palette["artery"], palette["artery"],
+        palette["background"],
+    ])
+    np.testing.assert_array_equal(rgb.any(axis=2), artery)
+    artery[1, 1] = False
+    with pytest.raises(ValueError, match="inside"):
+        _wall_qc_image(masks, artery)

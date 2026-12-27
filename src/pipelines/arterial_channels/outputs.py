@@ -8,13 +8,51 @@ from calculations.arterial_channels import ArterialChannels
 from calculations.topology.arterial_masks import ArterialMasks, SUBPIXELS_PER_AXIS
 from calculations.topology.morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX
 from input_output.schema import EyeFlowOutputPaths
-from input_output.schema.arterial_inputs import ArterialPowers, BAND_LIMITS_HZ, CHANNEL_UNITS
+from input_output.schema.arterial_inputs import (
+    ArterialPowers, BAND_LIMITS_HZ, CHANNEL_UNITS, WALL_QC_RGB,
+)
 from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH
+from input_output.schema.output_payload import DatasetValue
 from input_output.schema.serialization import serialize_spatial_image
 from pipelines.velocity.signal_processing import DEFAULT_VELOCITY_SIGNAL_LOWPASS_HZ
 
 
-def _support(masks: ArterialMasks, shape: tuple[int, int]) -> dict[str, tuple]:
+def _wall_qc_image(
+    masks: ArterialMasks, artery_mask: np.ndarray,
+) -> DatasetValue:
+    """Render the bilateral I support on the full aligned DopplerView mask.
+
+    A pixel can occur in overlapping annuli. Keep both side bits where the
+    local sampling direction assigns it to opposite sides in two segments.
+    """
+    if artery_mask.dtype.kind != "b" or artery_mask.shape != masks.wall_coverage.shape:
+        raise ValueError("The original artery mask must match the native wall coverage grid.")
+    sides = np.zeros(artery_mask.shape, dtype=np.uint8)
+    for index in np.ndindex(masks.wall.shape):
+        if masks.wall[index].size:
+            sides.flat[masks.wall_left[index]] |= 1
+            sides.flat[masks.wall_right[index]] |= 2
+    if np.any(sides[~artery_mask]):
+        raise ValueError("Inner strip pixels must lie inside the original artery mask.")
+
+    # Keep every positive-area pixel visible, including fractional edge pixels.
+    palette = np.array([
+        [0, 0, 0], [110, 110, 110], [0, 214, 245], [255, 181, 35], [255, 84, 168],
+    ], dtype=np.uint8)
+    image = palette[artery_mask.astype(np.uint8) + sides]
+    # The display image uses native raster order, independently of the 2-D maps.
+    attrs = {
+        "dimDesc": ["y", "x", "rgb"], "origin": "upper_left",
+        "source_mask": DV_ARTERY_MASK_PATH, "wall_radius_px": masks.radius_px,
+        "support": "all bilateral I segments in the recording, positive coverage",
+        "sides": "left and right in each local sampling frame",
+        "legend": ["background", "artery", "left", "right", "both sides across segments"],
+        "legend_rgb": palette,
+    }
+    return DatasetValue(image, attrs, h5_options={"truecolor_image": True, "compression": "gzip"})
+
+
+def _support(masks: ArterialMasks, shape: tuple[int, int]) -> dict[str, tuple | DatasetValue]:
     """Record both sides, including pixels in one-sided segments unusable for I."""
     outputs = {}
     center_x = np.full(masks.rv.shape, np.nan, dtype=np.float32)
@@ -59,10 +97,12 @@ def _support(masks: ArterialMasks, shape: tuple[int, int]) -> dict[str, tuple]:
 def pack_arterial_channels(
     signals: ArterialChannels, masks: ArterialMasks, powers: ArterialPowers,
     boundaries: np.ndarray, missed: np.ndarray, branch_labels: np.ndarray,
-) -> dict[str, tuple]:
+    *, artery_mask: np.ndarray,
+) -> dict[str, tuple | DatasetValue]:
     """Store the six arrays together, without reshaping through a velocity namespace."""
     root = EyeFlowOutputPaths.active().arterial_channels_root
     outputs = _support(masks, powers.moment0.shape[1:])
+    outputs[WALL_QC_RGB] = _wall_qc_image(masks, artery_mask)
     for name, unit in CHANNEL_UNITS.items():
         mean = "coverage-weighted pixel means" if name.endswith("_I") else "equal pixel means"
         outputs[name] = signals.per_beat[name], {

@@ -13,7 +13,7 @@ import h5py
 import numpy as np
 
 from .schema import arterial_pairs as schema
-from .schema.arterial_inputs import BAND_LIMITS_HZ, CHANNEL_UNITS
+from .schema.arterial_inputs import BAND_LIMITS_HZ, CHANNEL_UNITS, WALL_QC_RGB
 from .schema.eyeflow_output import EyeFlowOutputPaths
 from .schema.provenance import read_dataset_attrs
 
@@ -120,6 +120,17 @@ def _copy_metadata(source: h5py.Group, output: h5py.Group, names: tuple[str, ...
             copied.attrs.update(read_dataset_attrs(dataset))
 
 
+def _copy_wall_qc(source: h5py.Group, output: h5py.Group) -> None:
+    """Keep the original image, independent of the reviewed segment mapping."""
+    if WALL_QC_RGB not in source:
+        return
+    image = _dataset(source, WALL_QC_RGB, "u")
+    if image.dtype != np.uint8 or image.ndim != 3 or image.shape[-1] != 3 or not all(image.shape):
+        raise ValueError(f"{image.name} must be a nonempty uint8 RGB image")
+    # Preserve the exact HDF5 Image string types and native compression.
+    source.copy(WALL_QC_RGB, output)
+
+
 def _write_condition(
     source: h5py.Group,
     output: h5py.Group,
@@ -129,6 +140,7 @@ def _write_condition(
 ) -> None:
     output.attrs["source_filename"] = Path(source.file.filename).name
     _copy_metadata(source, output, schema.METADATA)
+    _copy_wall_qc(source, output)
     _copy_metadata(
         source, output.create_group(schema.SOURCE_GRID),
         (*schema.GRID_IDS, schema.VALID, schema.BRANCH_LABELS, *schema.SEGMENT_FIELDS),

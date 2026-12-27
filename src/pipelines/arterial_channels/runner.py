@@ -54,6 +54,7 @@ def _measure(ctx: PipelineContext) -> None:
         values[:, missed] = np.nan
     ctx.dag.handoff("channels", pack_arterial_channels(
         signals, masks, powers, boundaries, missed, plan.native.branch_ids,
+        artery_mask=vessels.artery,
     ))
 
 

@@ -270,6 +270,8 @@ failure attributes identify partial results.
 The optional [arterial export](arterial-channels.md) writes one shared
 `/Processing/ArterialChannels` group per acquisition. Its six `(t,b,k,r)`
 datasets use native HD powers, exact study windows and shared arterial timing.
+The `wall_qc_rgb` overlay is a display-ready HDF5 truecolor image with
+upper-left `(y,x,rgb)` axes. The numeric masks retain lower-left `(x,y)` axes.
 [Cross-recording correspondence](arterial-pairs.md) requires a reviewed map.
 
 ## Blood-volume rate

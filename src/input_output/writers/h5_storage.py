@@ -186,6 +186,24 @@ def _downcast_numeric_payload(payload):
     return payload
 
 
+def _create_truecolor_image(group, name, payload, options) -> h5py.Dataset:
+    """Write an HDF5 Image v1.2 raster recognized by H5IMis_image."""
+    if (payload.ndim != 3 or payload.shape[-1] != 3 or payload.dtype != np.uint8
+            or not all(payload.shape)):
+        raise ValueError("Truecolor images require a nonempty uint8 (height, width, 3) raster.")
+    image = group.create_dataset(name, data=payload, **options)
+    for key, value in (
+        ("CLASS", b"IMAGE"), ("IMAGE_VERSION", b"1.2"),
+        ("IMAGE_SUBCLASS", b"IMAGE_TRUECOLOR"), ("INTERLACE_MODE", b"INTERLACE_PIXEL"),
+    ):
+        # H5IM checks for null-terminated C strings. A regular NumPy bytes
+        # attribute is null-padded and can fail the HDF5 image type check.
+        datatype = h5py.h5t.C_S1.copy()
+        datatype.set_size(len(value) + 1)
+        image.attrs.create(key, value, dtype=h5py.Datatype(datatype))
+    return image
+
+
 def _create_dataset(
     group: h5py.Group,
     dataset_key: str,
@@ -226,6 +244,8 @@ def _create_dataset(
             payload = np.asarray(payload, dtype=object)
             options.setdefault("dtype", h5py.string_dtype(encoding="utf-8"))
     try:
+        if options.pop("truecolor_image", False):
+            return _create_truecolor_image(group, dataset_key, payload, options)
         if mirror_fft_axis is not None:
             return _create_mirrored_fft_dataset(
                 group, dataset_key, payload, int(mirror_fft_axis), options,

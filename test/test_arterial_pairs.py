@@ -13,7 +13,7 @@ import pytest
 from calculations.arterial_channels import ArterialChannels
 from calculations.topology.arterial_masks import ArterialMasks
 from input_output.arterial_pairs import export_pairs
-from input_output.schema.arterial_inputs import ArterialPowers, CHANNEL_UNITS
+from input_output.schema.arterial_inputs import ArterialPowers, CHANNEL_UNITS, WALL_QC_RGB
 from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH
 from input_output.schema.eyeflow_output import EyeFlowOutputPaths
 from input_output.writers.h5 import write_value_dataset
@@ -39,19 +39,22 @@ def _source(path: Path, exercise: bool, subject: int) -> None:
             np.arange(97) / 97, np.diff(times) / 100,
         )
         rv, left, right = (np.empty(shape[2:], dtype=object) for _ in range(3))
-        coverage = np.zeros((3, 6), dtype=np.float32)
+        coverage = np.zeros((5 if exercise else 4, 6), dtype=np.float32)
+        artery = np.zeros_like(coverage, dtype=bool)
         for i in range(rv.size):
             rv.flat[i] = np.array([3*i, 3*i+1, 3*i+2])
+            artery.flat[rv.flat[i]] = True
             left.flat[i] = rv.flat[i][:1] if i else np.empty(0, dtype=int)
             right.flat[i] = rv.flat[i][-1:]
             coverage.flat[left.flat[i]] = 0.3
             coverage.flat[right.flat[i]] = 0.8
-        videos = [source.create_dataset(name, shape=(times[-1]+1, 3, 6), dtype="f4")
+        videos = [source.create_dataset(name, shape=(times[-1]+1, *coverage.shape), dtype="f4")
                   for name in ("M0", "M2", "low", "high")]
         fields = pack_arterial_channels(
             signals, ArterialMasks(rv, left, right, coverage, 2.0),
             ArterialPowers(*videos, 0.01, 37000, 256),
             times, np.zeros(beats, dtype=bool), np.arange(branches) + 10,
+            artery_mask=artery,
         )
         for name, value in fields.items():
             write_value_dataset(source, name, value)
@@ -96,6 +99,17 @@ def test_four_subjects_keep_native_beats_and_remap_only_reviewed_segments(tmp_pa
                 assert aligned["source_grid/wall_right_area_px2"][0, 1] == pytest.approx(0.8)
                 with h5py.File(tmp_path / pair[condition], "r") as source:
                     original = source[ROOT]
+                    image = aligned[WALL_QC_RGB]
+                    native = original[WALL_QC_RGB]
+                    assert image.dtype == np.uint8 and image.compression == "gzip"
+                    np.testing.assert_array_equal(image, native)
+                    assert image.attrs["CLASS"] == b"IMAGE"
+                    assert image.attrs["IMAGE_SUBCLASS"] == b"IMAGE_TRUECOLOR"
+                    for key in ("CLASS", "IMAGE_SUBCLASS", "IMAGE_VERSION", "INTERLACE_MODE"):
+                        assert image.attrs.get_id(key).get_type().get_strpad() == h5py.h5t.STR_NULLTERM
+                    for key in native.attrs:
+                        assert image.attrs.get_id(key).dtype == native.attrs.get_id(key).dtype
+                        np.testing.assert_array_equal(image.attrs[key], native.attrs[key])
                     for name in (
                         "t", "beat_duration_s", "suspected_missed_beat", "high_band_hz",
                         "spectral_rate_hz", "fft_size", "background_dilation_px",
@@ -133,7 +147,7 @@ def test_bad_second_assignment_publishes_nothing(tmp_path: Path, change: dict) -
 
 @pytest.mark.parametrize("field", [
     "t", "wall_radius_px", "beat_duration_s", "high_band_hz", "radius_ids", "unit",
-    "beat_stop_frame", "frame_interval_s", "reference_edge",
+    "beat_stop_frame", "frame_interval_s", "reference_edge", WALL_QC_RGB,
     "dimDesc", "R_I", "background_dilation_px", "fft_size", "spectral_rate_hz", "pipeline_status",
 ])
 def test_detect_incompatible_measurements(tmp_path: Path, field: str) -> None:
@@ -145,6 +159,9 @@ def test_detect_incompatible_measurements(tmp_path: Path, field: str) -> None:
             group["sigma_bkg"].attrs[field] = "invalid"
         elif field == "R_I":
             del group[field]
+        elif field == WALL_QC_RGB:
+            del group[field]
+            group[field] = np.zeros((5, 6), dtype=np.uint8)
         elif field == "pipeline_status":
             post.attrs[field] = json.dumps({"shared": {"arterial_channels": "failed"}})
         elif field == "beat_stop_frame":
@@ -184,3 +201,14 @@ def test_missing_fft_size_rejects_pair(tmp_path: Path) -> None:
         del post[ROOT]["fft_size"]
     with pytest.raises(ValueError, match="fft_size"):
         export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
+
+
+def test_pair_with_older_recording_preserves_the_available_overlay(tmp_path: Path) -> None:
+    pair = _pair(tmp_path)
+    with h5py.File(tmp_path / pair["B1"], "r+") as recording:
+        del recording[ROOT][WALL_QC_RGB]
+    destination = export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
+    with h5py.File(destination) as cohort:
+        subject = cohort["subjects/S1"]
+        assert WALL_QC_RGB not in subject["B1"]
+        assert WALL_QC_RGB in subject["post_squat"]

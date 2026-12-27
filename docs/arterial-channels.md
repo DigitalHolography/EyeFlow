@@ -104,6 +104,42 @@ mean powers and F to a common phase grid before division or square root.
   (five-pixel radius), excluding arteries and veins dilated by two pixels
   and nonfinite samples. EyeFlow then takes the mean over the same RV pixels.
 
+## Check the inner strips
+
+Open `/Processing/ArterialChannels/wall_qc_rgb` as an image in HDFView.
+Zoom in until individual pixels are visible. Look for two distinct strips
+that follow the original DopplerView mask edge, with gray lumen between them.
+Check gaps, bends and branch points against the segmentation.
+
+| Color | Meaning |
+|---|---|
+| Gray | Original arterial mask outside the bilateral sample |
+| Cyan | Left inner strip |
+| Amber | Right inner strip |
+| Pink | Pixel used on opposite sides in overlapping segments |
+| Black | Outside the original arterial mask |
+
+Left and right follow the local sampling direction. Both sides must be
+present in a segment for its strips to be colored. A segment with only
+one side contributes no color. The separate `wall_left_mask` and
+`wall_right_mask` maps retain this one-sided evidence. All positive-area
+pixels are visible. Use `wall_coverage` for their fractional weights.
+
+This uint8 HDF5 truecolor image has shape `(height,width,3)`, RGB order
+and an upper-left origin. Read it directly for display. To compare it to
+an EyeFlow lower-left `(x,y)` map, display that map as `map_xy.T[::-1]`.
+The `legend` and `legend_rgb` attributes give the color key.
+
+```python
+import h5py
+import matplotlib.pyplot as plt
+
+with h5py.File("scan_EF.h5", "r") as f:
+    rgb = f["Processing/ArterialChannels/wall_qc_rgb"][()]
+plt.imshow(rgb, interpolation="nearest", origin="upper")
+plt.show()
+```
+
 ## Timing and quality checks
 
 EyeFlow uses the steepest systolic upstroke of its primary arterial moment
