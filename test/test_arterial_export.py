@@ -66,8 +66,8 @@ def _recording(tmp_path: Path, centers=(23, 86, 154, 222)) -> HoloRunLayout:
 
 def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_service):
     layout = _recording(tmp_path)
-    # Give the first and second rows distinct powers. Binary rounding to
-    # either one or two pixels would produce a different result.
+    # Give the true mask rim distinct powers. Starting at the watershed
+    # labels instead would skip it and bias both inner channels.
     with h5py.File(layout.hd_h5, "r+") as hd:
         for y in (28, 36):
             hd["moment2"][:, y, 24:76] = 6000 ** 2
@@ -109,23 +109,26 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
             assert (result[f"wall_{side}_pixel_count"][()][valid] > 0).all()
         rv = result["sigma"][()][:, :, valid]
         assert rv.max() > 12 and rv.min() >= 10
-        assert result["wall_radius_px"][()] == pytest.approx(1.3)
+        assert result["wall_radius_px"][()] == 2.0
+        assert result["wall_radius_px"].attrs["reference_edge"] == DV_ARTERY_MASK_PATH
         assert result["background_dilation_px"][()] == 2
-        np.testing.assert_allclose(result["wall_coverage"][50, 27:36], [1, .3, 0, 0, 0, 0, 0, .3, 1])
-        x = result["segment_center_x_px"][()]
-        straight = valid & (x > 40) & (x < 60)
-        for side in ("left", "right"):
-            area = result[f"wall_{side}_area_px2"][()]
-            count = result[f"wall_{side}_pixel_count"][()]
-            straight &= np.isclose(area, .65 * count)  # equally many pixels in both rows
+        # The nine arterial rows start at y=27 in the lower-left output frame.
+        strips = result["wall_left_mask"][50] | result["wall_right_mask"][50]
+        expected_strip = [0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0]
+        np.testing.assert_array_equal(strips[26:37], expected_strip)
+        np.testing.assert_array_equal(result["wall_coverage"][50, 26:37], expected_strip)
+        # This annulus samples three pixels in each of the four rows.
+        straight = valid & np.isclose(result["segment_center_x_px"][()], 46)
         assert straight.any()
-        expected = np.sqrt((36 + .3 * result["sigma"][()][:, :, straight] ** 2) / 1.3)
+        for side in ("left", "right"):
+            assert (result[f"wall_{side}_area_px2"][()][straight] == 6).all()
+        expected = np.sqrt((36 + result["sigma"][()][:, :, straight] ** 2) / 2)
         np.testing.assert_allclose(result["sigma_I"][()][:, :, straight], expected, rtol=1e-6)
         np.testing.assert_allclose(result["sigma_bkg"][()][:, :, valid], 8)
         np.testing.assert_allclose(result["R_bkg"][()][:, :, valid], 2)
         ratio = result["R"][()][:, :, valid]
         assert ratio.max() > 4.9 and ratio.min() >= 4
-        expected = (3 + .3 * result["R"][()][:, :, straight]) / (2 + .3)
+        expected = (3 + result["R"][()][:, :, straight]) / (2 + 1)
         np.testing.assert_allclose(result["R_I"][()][:, :, straight], expected, rtol=1e-6)
 
 

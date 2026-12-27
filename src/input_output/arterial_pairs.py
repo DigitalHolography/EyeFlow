@@ -155,6 +155,12 @@ def _write_pair(
         for name in (schema.PHASE, *schema.SHARED_CALIBRATION):
             if not np.array_equal(rest[name][()], post[name][()]):
                 raise ValueError(f"B1 and post_squat have different {name} values")
+        # Earlier exports could measure a two-pixel strip after the watershed
+        # had removed the outer row. A matching radius alone is insufficient.
+        rest_edge = read_dataset_attrs(rest[schema.WALL_RADIUS]).get("reference_edge")
+        post_edge = read_dataset_attrs(post[schema.WALL_RADIUS]).get("reference_edge")
+        if rest_edge != post_edge:
+            raise ValueError("B1 and post_squat use different arterial mask edges")
         matches = np.asarray(pair.matches, dtype=np.int64)
         baseline = matches[:, :2]
         exercise = matches[:, 2:]

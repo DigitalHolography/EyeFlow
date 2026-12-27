@@ -9,6 +9,7 @@ from calculations.topology.arterial_masks import ArterialMasks, SUBPIXELS_PER_AX
 from calculations.topology.morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX
 from input_output.schema import EyeFlowOutputPaths
 from input_output.schema.arterial_inputs import ArterialPowers, BAND_LIMITS_HZ, CHANNEL_UNITS
+from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH
 from input_output.schema.serialization import serialize_spatial_image
 from pipelines.velocity.signal_processing import DEFAULT_VELOCITY_SIGNAL_LOWPASS_HZ
 
@@ -81,7 +82,8 @@ def pack_arterial_channels(
         "spectral_rate_hz": (powers.spectral_rate_hz, {"unit": "Hz"}),
         "suspected_missed_beat": (missed, {"dimDesc": ["b"], "action": "channels missing"}),
         "wall_radius_px": (masks.radius_px, {
-            "unit": "px", "definition": "disk erosion of full artery before segment clipping",
+            "unit": "px", "definition": "inward disk erosion before branch and annulus clipping",
+            "reference_edge": DV_ARTERY_MASK_PATH,
             "subpixels_per_axis": SUBPIXELS_PER_AXIS,
             "rim": "include unlabeled arterial edge pixels adjoining a single branch",
             "tracking": "fixed in HD coordinates, requires prior registration, no local tracking",

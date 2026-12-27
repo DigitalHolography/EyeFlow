@@ -14,6 +14,7 @@ from calculations.arterial_channels import ArterialChannels
 from calculations.topology.arterial_masks import ArterialMasks
 from input_output.arterial_pairs import export_pairs
 from input_output.schema.arterial_inputs import ArterialPowers, CHANNEL_UNITS
+from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH
 from input_output.schema.eyeflow_output import EyeFlowOutputPaths
 from input_output.writers.h5 import write_value_dataset
 from pipelines.arterial_channels.outputs import pack_arterial_channels
@@ -48,7 +49,7 @@ def _source(path: Path, exercise: bool, subject: int) -> None:
         videos = [source.create_dataset(name, shape=(times[-1]+1, 3, 6), dtype="f4")
                   for name in ("M0", "M2", "low", "high")]
         fields = pack_arterial_channels(
-            signals, ArterialMasks(rv, left, right, coverage, 1.3),
+            signals, ArterialMasks(rv, left, right, coverage, 2.0),
             ArterialPowers(*videos, 0.01, 37000, 256),
             times, np.zeros(beats, dtype=bool), np.arange(branches) + 10,
         )
@@ -89,7 +90,8 @@ def test_four_subjects_keep_native_beats_and_remap_only_reviewed_segments(tmp_pa
             for condition, beats in (("B1", 2), ("post_squat", 3)):
                 aligned = subject[condition]
                 assert aligned.attrs["source_filename"] == pair[condition]
-                assert aligned["wall_radius_px"][()] == pytest.approx(1.3)
+                assert aligned["wall_radius_px"][()] == 2.0
+                assert aligned["wall_radius_px"].attrs["reference_edge"] == DV_ARTERY_MASK_PATH
                 assert aligned["source_grid/wall_left_area_px2"][0, 1] == pytest.approx(0.3)
                 assert aligned["source_grid/wall_right_area_px2"][0, 1] == pytest.approx(0.8)
                 with h5py.File(tmp_path / pair[condition], "r") as source:
@@ -131,7 +133,7 @@ def test_bad_second_assignment_publishes_nothing(tmp_path: Path, change: dict) -
 
 @pytest.mark.parametrize("field", [
     "t", "wall_radius_px", "beat_duration_s", "high_band_hz", "radius_ids", "unit",
-    "beat_stop_frame", "frame_interval_s",
+    "beat_stop_frame", "frame_interval_s", "reference_edge",
     "dimDesc", "R_I", "background_dilation_px", "fft_size", "spectral_rate_hz", "pipeline_status",
 ])
 def test_detect_incompatible_measurements(tmp_path: Path, field: str) -> None:
@@ -150,7 +152,9 @@ def test_detect_incompatible_measurements(tmp_path: Path, field: str) -> None:
         elif field == "frame_interval_s":
             group[field][()] *= 2
         elif field == "wall_radius_px":
-            group[field][()] = 2.0
+            group[field][()] = 1.3
+        elif field == "reference_edge":
+            del group["wall_radius_px"].attrs["reference_edge"]
         elif field in ("background_dilation_px", "fft_size", "spectral_rate_hz"):
             group[field][()] += 1
         else:

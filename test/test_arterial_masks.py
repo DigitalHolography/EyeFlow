@@ -49,24 +49,34 @@ def test_whole_artery_erosion_excludes_branch_ring_and_vessel_end_caps() -> None
     assert np.intersect1d(masks.wall[1, 0], masks.wall[1, 1]).size == 8
 
 
-def test_oblique_artery_reverses_sides_without_changing_bilateral_support() -> None:
+@pytest.mark.parametrize(("radius", "coverage"), [
+    (1.3, [0, 0, 0, .27, .99, 1]),
+    (2.0, [0, 0, .32, .96, 1, 1]),
+])
+def test_oblique_artery_reverses_sides_without_changing_bilateral_support(
+    radius: float, coverage: list[float],
+) -> None:
     y, x = np.indices((28, 38))
     artery = np.abs(y - x) <= 5
     annulus = ((x >= 8) & (x <= 19))[None]
     topology = _topology(artery.astype(int), annulus)
-    forward = build_arterial_masks(topology, artery, np.array([[135.]]))
-    reverse = build_arterial_masks(topology, artery, np.array([[-45.]]))
-    expected_left = np.flatnonzero(artery & annulus[0] & (x - y >= 3))
-    expected_right = np.flatnonzero(artery & annulus[0] & (y - x >= 3))
+    forward = build_arterial_masks(topology, artery, np.array([[135.]]), radius_px=radius)
+    reverse = build_arterial_masks(topology, artery, np.array([[-45.]]), radius_px=radius)
+    # For |x-y| = 0…5, count the 10×10 sample centers within the given
+    # distance of the nearest background square on |x-y| = 6.
+    segment = artery & annulus[0]
+    weights = np.asarray(coverage)[np.abs(x - y)[segment]]
+    np.testing.assert_allclose(forward.wall_coverage[segment], weights)
+    np.testing.assert_allclose(forward.wall_weights[0, 0], weights[weights > 0])
+    first_layer = np.flatnonzero(coverage)[0]
+    expected_left = np.flatnonzero(segment & (x - y >= first_layer))
+    expected_right = np.flatnonzero(segment & (y - x >= first_layer))
     np.testing.assert_array_equal(forward.wall_left[0, 0], expected_left)
     np.testing.assert_array_equal(forward.wall_right[0, 0], expected_right)
     np.testing.assert_array_equal(reverse.wall_left[0, 0], expected_right)
     np.testing.assert_array_equal(reverse.wall_right[0, 0], expected_left)
     np.testing.assert_array_equal(forward.wall[0, 0], reverse.wall[0, 0])
     np.testing.assert_array_equal(forward.wall_weights[0, 0], reverse.wall_weights[0, 0])
-    # The disk intersects a fraction of the third diagonal pixel layer.
-    partial = forward.wall_coverage[annulus[0] & (x - y == 3)]
-    assert np.all((partial > 0) & (partial < 1))
 
 
 def test_frame_edge_never_counts_as_an_observed_wall() -> None:
@@ -100,11 +110,24 @@ def test_real_sampling_plan_uses_exact_annuli_even_when_local_window_crops() -> 
     counts = np.vectorize(len, otypes=[int])(masks.rv)
     np.testing.assert_array_equal(counts, segment_mask_areas_pixels(plan.native))
     assert counts.max() > 9
-    # The watershed removes the two exterior rows from RV. Recover those
-    # rows for I so the fractional layer does not become the only sample.
-    y, _ = np.unravel_index(masks.wall[0, 4], artery.shape)
-    np.testing.assert_array_equal(np.unique(y), [38, 39, 43, 44])
-    np.testing.assert_allclose(masks.wall_weights[0, 4], np.where(np.isin(y, [38, 44]), 1, .3))
+    # The watershed removes the exterior rows from RV. Away from the vessel
+    # ends, both full rows of I must be measured from the original DV mask.
+    assert masks.radius_px == 2.0
+    y, _ = np.indices(artery.shape)
+    segment = artery & plan.native.annulus_masks[4]
+    rv = np.flatnonzero(segment & (y >= 39) & (y <= 43))
+    left = np.flatnonzero(segment & (y <= 39))
+    right = np.flatnonzero(segment & (y >= 43))
+    assert left.size == right.size == 24
+    np.testing.assert_array_equal(masks.rv[0, 4], rv)
+    np.testing.assert_array_equal(masks.wall_left[0, 4], left)
+    np.testing.assert_array_equal(masks.wall_right[0, 4], right)
+    np.testing.assert_array_equal(masks.wall_weights[0, 4], np.ones(48))
+    fractional = build_arterial_masks(plan.native, artery, plan.rotation_degrees, radius_px=1.3)
+    np.testing.assert_array_equal(fractional.wall[0, 4], masks.wall[0, 4])
+    rows = y.ravel()[fractional.wall[0, 4]]
+    expected_weights = np.where(np.isin(rows, [38, 44]), 1, .3)
+    np.testing.assert_allclose(fractional.wall_weights[0, 4], expected_weights)
     for k, r in np.ndindex(masks.wall.shape):
         wall = masks.wall[k, r]
         assert artery.ravel()[wall].all()

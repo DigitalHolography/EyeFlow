@@ -86,12 +86,13 @@ temporal smoothing or beat averaging. The code linearly interpolates the
 mean powers and F to a common phase grid before division or square root.
 
 - **RV** covers the arterial pixels of a branch in its full radial annulus.
-- **I** uses a **1.3-pixel inward erosion** of the full DV arterial mask
-  before segment cuts. EyeFlow estimates the area removed from each pixel
-  by testing a disk at 10 × 10 subpixel centers. Along a horizontal or
-  vertical wall the first pixel contributes fully and the next contributes
-  30%. Oblique edges have fractional coverage determined by the local mask.
-  All powers remain on their native grid.
+- **I** samples the **first two pixels inside each wall**, starting at
+  the original DopplerView arterial mask edge (`/segmentation/Retina/artery_mask`).
+  EyeFlow erodes that mask inward by two pixels before applying branch labels
+  or annular cuts. Along a horizontal or vertical wall both rows contribute
+  fully. On oblique or curved walls EyeFlow estimates the area inside the
+  strip by testing a disk at 10 × 10 subpixel centers. All powers remain on
+  their native grid.
 - Branch watershed removes the outer pixel layer from RV. For I only, an
   unlabeled arterial edge pixel can contribute when the neighboring labels
   identify a single branch. Each side must face an observed exterior and
@@ -123,7 +124,8 @@ cannot provide arterial timing. At least two arterial boundaries are required.
   `*_pixel_count` arrays and `segment_center_x_px`, `segment_center_y_px`
   use `(k,r)`. The centers are zero-based pixels. `native_branch_labels`
   records the topology labels for the zero-based `branch_ids`.
-- `wall_radius_px` records the erosion radius. The `wall_coverage` image
+- `wall_radius_px` records the erosion radius and its `reference_edge`
+  attribute identifies the DopplerView mask. The `wall_coverage` image
   gives fractional coverage before side selection. The `(k,r)` arrays
   `wall_left_area_px2` and `wall_right_area_px2` sum the selected fractions
   on each side. Pixel counts include every contributing pixel, even if it

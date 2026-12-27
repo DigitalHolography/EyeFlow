@@ -11,7 +11,7 @@ from scipy import ndimage as ndi
 
 from .segments import SegmentTopology
 
-WALL_RADIUS_PX = 1.3
+WALL_RADIUS_PX = 2.0
 SUBPIXELS_PER_AXIS = 10
 
 

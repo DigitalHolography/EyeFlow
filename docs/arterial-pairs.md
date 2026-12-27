@@ -51,8 +51,10 @@ Linux and macOS, if a network share lacks hard links, write locally and copy
 the finished HDF5 to the share. Sources can stay on the network.
 
 Each pair requires matching spectral sampling rates, FFT sizes, band limits,
-wall radii and background dilation radii. When EyeFlow records pipeline status,
-the arterial channels pipeline must have succeeded.
+wall radii, reference edges and background dilation radii. Re-export both
+conditions together when moving from an earlier build that omitted the
+`reference_edge` attribute. When EyeFlow records pipeline status, the
+arterial channels pipeline must have succeeded.
 
 ## Read the paired signals
 
