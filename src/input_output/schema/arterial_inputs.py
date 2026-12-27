@@ -13,6 +13,11 @@ import numpy as np
 from input_output.readers.nodes import is_dataset
 
 WALL_MASK = "wall_mask"
+SEGMENT_QC_UNITS = {
+    "vessel_width_px": "px",
+    "wall_area_fraction": "1",
+    "core_area_px2": "px^2",
+}
 CHANNEL_UNITS = {
     "sigma": "kHz", "sigma_bkg": "kHz", "sigma_W": "kHz",
     "R": "1", "R_bkg": "1", "R_W": "1",

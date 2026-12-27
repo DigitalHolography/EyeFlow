@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from calculations.arterial_channels import VesselChannels
-from calculations.topology.arterial_masks import VesselMasks
+from calculations.topology.arterial_masks import SegmentQC, VesselMasks
 from input_output.arterial_pairs import export_pairs
 from input_output.schema.arterial_inputs import ArterialPowers, CHANNEL_METHODS, CHANNEL_UNITS, WALL_MASK
 from input_output.schema.arterial_pairs import LEGACY_ARTERIAL_ROOT
@@ -24,6 +24,7 @@ from pipelines.arterial_channels.outputs import pack_vessel_channels
 PATHS = EyeFlowOutputPaths.active()
 ROOT = PATHS.vessel_channels_root("doppler_moments", "artery")
 BAND_ROOT = PATHS.vessel_channels_root("frequency_bands", "artery")
+QC_UNITS = {"vessel_width_px": "px", "wall_area_fraction": "1", "core_area_px2": "px^2"}
 
 
 def _signals(raw: dict[str, np.ndarray], times: np.ndarray) -> VesselChannels:
@@ -64,8 +65,11 @@ def _source(path: Path, exercise: bool, subject: int, *, include_vein: bool = Fa
                   for name in ("M0", "M2", "low", "high")]
         powers = ArterialPowers(*videos, 0.01, 37000, 256)
         missed = np.zeros(beats, dtype=bool)
+        width = np.arange(rv.size, dtype=np.float32).reshape(rv.shape) + 4 + exercise
+        width[0, 0] = np.nan  # Unsampled support remains missing in the source grid.
+        qc = SegmentQC(width, 2 / width, width - 2)
         fields = pack_vessel_channels(
-            signals, VesselMasks(rv, left, right, coverage, 2.0), powers,
+            signals, VesselMasks(rv, left, right, coverage, 1.0, qc), powers,
             times, missed, np.arange(branches) + 10, vessel="artery", harmonics=12,
         )
         if include_vein:
@@ -74,8 +78,10 @@ def _source(path: Path, exercise: bool, subject: int, *, include_vein: bool = Fa
                 {k: v.swapaxes(2, 3) + 50000 for k, v in signals.per_beat.items()},
                 times,
             )
+            vein_width = width.T + 3
+            vein_qc = SegmentQC(vein_width, 2 / vein_width, vein_width - 2)
             fields.update(pack_vessel_channels(
-                venous, VesselMasks(rv.T, left.T, right.T, coverage, 2.0), powers,
+                venous, VesselMasks(rv.T, left.T, right.T, coverage, 1.0, vein_qc), powers,
                 times, missed, np.arange(radii) + 20, vessel="vein", harmonics=12,
             ))
         for name, value in fields.items():
@@ -118,7 +124,8 @@ def test_four_subjects_keep_native_beats_and_remap_only_reviewed_segments(tmp_pa
             for condition, beats in (("B1", 2), ("post_squat", 3)):
                 aligned = subject[condition]
                 assert aligned.attrs["source_filename"] == pair[condition]
-                assert aligned["wall_radius_px"][()] == 2.0
+                assert aligned["wall_radius_px"][()] == 1.0
+                assert aligned["background_dilation_px"][()] == 2.0
                 assert aligned["wall_radius_px"].attrs["reference_edge"] == DV_ARTERY_MASK_PATH
                 assert aligned["source_grid/wall_left_area_px2"][0, 1] == pytest.approx(0.3)
                 assert aligned["source_grid/wall_right_area_px2"][0, 1] == pytest.approx(0.8)
@@ -294,6 +301,54 @@ def test_pair_with_older_recording_preserves_the_available_mask(tmp_path: Path) 
         assert mask.attrs["original_class"] == "bool"
 
 
+def test_legacy_and_split_recordings_with_matching_historical_wall_radius(tmp_path: Path) -> None:
+    pair = _pair(tmp_path)
+    for condition in ("B1", "post_squat"):
+        with h5py.File(tmp_path / pair[condition], "r+") as recording:
+            groups = (recording[ROOT], recording[BAND_ROOT])
+            if condition == "B1":
+                groups = (_make_legacy(recording),)
+            for group in groups:
+                group["wall_radius_px"][()] = 2
+                group[WALL_MASK].attrs["radius_pixels"] = 2
+                for field in QC_UNITS:
+                    del group[field]
+    destination = export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
+    with h5py.File(destination) as cohort:
+        for condition in ("B1", "post_squat"):
+            aligned = cohort["subjects/S1"][condition]
+            assert aligned["wall_radius_px"][()] == 2
+            assert QC_UNITS.keys().isdisjoint(aligned["source_grid"])
+
+
+def test_reject_one_and_two_pixel_wall_comparison(tmp_path: Path) -> None:
+    pair = _pair(tmp_path)
+    with h5py.File(tmp_path / pair["post_squat"], "r+") as recording:
+        for root in (ROOT, BAND_ROOT):
+            recording[root]["wall_radius_px"][()] = 2
+            recording[root][WALL_MASK].attrs["radius_pixels"] = 2
+    with pytest.raises(ValueError, match="different wall_radius_px"):
+        export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
+    assert not (tmp_path / "pairs.h5").exists()
+
+
+@pytest.mark.parametrize("error", ["shape", "unit", "dimDesc"])
+def test_matching_methods_cannot_hide_invalid_segment_qc(tmp_path: Path, error: str) -> None:
+    pair = _pair(tmp_path)
+    with h5py.File(tmp_path / pair["B1"], "r+") as recording:
+        for root in (ROOT, BAND_ROOT):
+            group = recording[root]
+            field = group["vessel_width_px"]
+            if error == "shape":
+                del group["vessel_width_px"]
+                transposed = group.create_dataset("vessel_width_px", data=field[()].T)
+                transposed.attrs.update(field.attrs)
+            else:
+                field.attrs[error] = "mm" if error == "unit" else ["r", "k"]
+    with pytest.raises(ValueError, match="vessel_width_px"):
+        export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")
+
+
 def test_separate_artery_and_vein_reviews_of_the_same_recordings(tmp_path: Path) -> None:
     artery = _pair(tmp_path, include_vein=True)
     vein = {**artery, "matches": [[2, 1, 1, 2], [1, 0, 0, 2]]}
@@ -317,6 +372,15 @@ def test_separate_artery_and_vein_reviews_of_the_same_recordings(tmp_path: Path)
                 mask = getattr(PATHS.segmentation, vessel).mask
                 assert aligned[WALL_MASK].attrs["source"] == f"/{mask}"
                 with h5py.File(tmp_path / pair[condition]) as original:
+                    native = original[PATHS.vessel_channels_root("doppler_moments", vessel)]
+                    for name, unit in QC_UNITS.items():
+                        copied = aligned["source_grid"][name]
+                        assert copied.shape == native["valid_segments"].shape
+                        assert list(copied.attrs["dimDesc"]) == ["k", "r"]
+                        assert copied.attrs["unit"] == unit
+                        np.testing.assert_array_equal(copied, native[name])
+                        for key, value in native[name].attrs.items():
+                            np.testing.assert_array_equal(copied.attrs[key], value)
                     for name, method in CHANNEL_METHODS.items():
                         group = original[PATHS.vessel_channels_root(method, vessel)]
                         assert aligned[name].attrs["vessel"] == vessel
@@ -329,13 +393,13 @@ def test_separate_artery_and_vein_reviews_of_the_same_recordings(tmp_path: Path)
 
 @pytest.mark.parametrize("field", [
     "t", "beat_duration_s", "beat_start_frame", "spectral_rate_hz", "branch_ids",
-    "native_branch_labels", "valid_segments", "segment_center_x_px", WALL_MASK,
+    "native_branch_labels", "valid_segments", "segment_center_x_px", WALL_MASK, *QC_UNITS,
 ])
 def test_split_groups_must_share_identical_coordinates_and_support(tmp_path, field):
     pair = _pair(tmp_path)
     with h5py.File(tmp_path / pair["post_squat"], "r+") as recording:
         group = recording[BAND_ROOT]
-        index = (0,) * group[field].ndim
+        index = (-1,) * group[field].ndim
         group[field][index] += 1
     with pytest.raises(ValueError, match=f"disagree on {field}"):
         export_pairs(_manifest(tmp_path, pair), tmp_path / "pairs.h5")

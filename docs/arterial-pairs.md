@@ -76,10 +76,13 @@ Linux and macOS, if a network share lacks hard links, write locally and copy
 the finished HDF5 to the share. Sources can stay on the network.
 
 Each pair requires matching spectral sampling rates, FFT sizes, band limits,
-wall radii, reference edges and background dilation radii. Re-export both
-conditions together when moving from an earlier build that omitted the
-`reference_edge` attribute. When EyeFlow records pipeline status, the
-`arterial_channels` pipeline must have succeeded.
+wall radii, reference edges and background dilation radii. The default wall
+radius is 1 px and the background dilation is 2 px. The exporter accepts
+two older recordings with matching wall radii and rejects a pair that
+mixes 1 px and 2 px walls. Re-export both conditions together when moving
+from an earlier build that omitted the `reference_edge` attribute.
+When EyeFlow records pipeline status, the `arterial_channels` pipeline
+must have succeeded.
 
 ## Read the paired signals
 
@@ -122,6 +125,16 @@ is independent in each condition. Keep each recording's `beat_duration_s`
 with its waveforms. The exporter does not pair beats by number or average
 them. Each condition retains the source filename, calibration, timing metadata
 and `source_grid` with its original branch labels, indices, support counts and
-centers. Look up post-squat support using the last two columns of `matches`.
+centers.
+
+The [segment quality measurements](arterial-channels.md#segment-geometry) under
+`subjects/S01/B1/source_grid` and `subjects/S01/post_squat/source_grid` are
+`vessel_width_px` (px), `wall_area_fraction` (dimensionless) and
+`core_area_px2` (px²). Each uses its recording's native `(k,r)` grid.
+Use the first two columns of `matches` for B1 and the last two for post-squat.
+Older files may lack these measurements. The exporter copies only the
+available measurements and checks that the two methods agree within each
+recording.
+
 Keep the reviewed manifest with the result. Its SHA-256 digest is stored in
 the root attribute `manifest_sha256`.

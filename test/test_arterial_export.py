@@ -89,6 +89,17 @@ def _check_vessel(output, layout, vessel, reference):
         np.testing.assert_array_equal(moments[key][()], bands[key][()])
     shape = moments["sigma"].shape
     assert shape[:2] == (97, 3)
+    for key, unit in (("vessel_width_px", "px"), ("wall_area_fraction", "1"), ("core_area_px2", "px^2")):
+        for group in (moments, bands):
+            ds = group[key]
+            assert ds.shape == shape[2:]
+            assert list(ds.attrs["dimDesc"]) == ["k", "r"]
+            assert ds.attrs["unit"] == unit
+        np.testing.assert_array_equal(moments[key][()], bands[key][()])
+    bilateral = moments["valid_segments"][()].astype(bool)
+    has_lumen = moments["lumen_pixel_count"][()] > 0
+    np.testing.assert_array_equal(np.isfinite(moments["wall_area_fraction"][()]), bilateral)
+    np.testing.assert_array_equal(np.isfinite(moments["core_area_px2"][()]), has_lumen)
     for key, unit in CHANNEL_UNITS.items():
         ds = (moments if key.startswith("sigma") else bands)[key]
         assert ds.shape == shape and ds.dtype == np.float32
@@ -97,7 +108,11 @@ def _check_vessel(output, layout, vessel, reference):
         assert list(attrs["dimDesc"]) == list("tbkr")
         assert not attrs["velocity_conversion_applied"]
         assert "velocity_unit" not in attrs and "velocity_conversion_coefficient" not in attrs
-    assert moments["wall_radius_px"].attrs["reference_edge"] == reference
+    for group in (moments, bands):
+        assert group["wall_radius_px"][()] == 1.0
+        assert group["wall_radius_px"].attrs["reference_edge"] == reference
+        assert group["wall_mask"].attrs["radius_pixels"] == 1
+        assert group["background_dilation_px"][()] == 2
     qc = moments["wall_mask"]
     assert qc.attrs["source"] == f"/ImageFeatures/{vessel.capitalize()}/Mask/value"
     assert set(np.unique(qc[()])) == {0, 1}
@@ -267,12 +282,9 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
             assert (result[f"wall_{side}_pixel_count"][()][valid] > 0).all()
         rv = result["sigma"][()][:, :, valid]
         assert rv.max() > 12 and rv.min() >= 10
-        assert result["wall_radius_px"][()] == 2.0
-        assert result["wall_radius_px"].attrs["reference_edge"] == DV_ARTERY_MASK_PATH
-        assert result["background_dilation_px"][()] == 2
         # The nine arterial rows start at y=27 in the lower-left output frame.
         strips = result["wall_left_mask"][50] | result["wall_right_mask"][50]
-        expected_strip = [0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0]
+        expected_strip = [0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0]
         np.testing.assert_array_equal(strips[26:37], expected_strip)
         np.testing.assert_array_equal(result["wall_coverage"][50, 26:37], expected_strip)
         assert "wall_qc_rgb" not in result
@@ -282,23 +294,26 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
         assert qc.attrs["image_origin"] == "lower_left"
         assert list(qc.attrs["dimDesc"]) == ["x", "y"]
         outer = output[schema.segmentation.artery.outer_neighborhood]
-        for attr in ("source", "footprint", "coordinate_system", "y_axis_direction", "radius_pixels"):
+        assert outer.attrs["radius_pixels"] == 2
+        for attr in ("source", "footprint", "coordinate_system", "y_axis_direction"):
             assert qc.attrs[attr] == outer.attrs[attr]
         assert set(np.unique(qc[()])) == {0, 1}
         np.testing.assert_array_equal(qc[50, 26:37], expected_strip)
-        # This annulus samples three pixels in each of the four rows.
+        # This annulus spans three columns in all nine native rows.
+        # The watershed omits the two rim rows from RV, but W samples just those rows.
         straight = valid & np.isclose(result["segment_center_x_px"][()], 46)
         assert straight.any()
         for side in ("left", "right"):
-            assert (result[f"wall_{side}_area_px2"][()][straight] == 6).all()
-        expected = np.sqrt((36 + result["sigma"][()][:, :, straight] ** 2) / 2)
-        np.testing.assert_allclose(result["sigma_W"][()][:, :, straight], expected, rtol=1e-6)
+            np.testing.assert_allclose(result[f"wall_{side}_area_px2"][()][straight], 3)
+        np.testing.assert_allclose(result["vessel_width_px"][()][straight], 9)
+        np.testing.assert_allclose(result["wall_area_fraction"][()][straight], 2 / 9)
+        np.testing.assert_allclose(result["core_area_px2"][()][straight], (9 - 2) * 3)
+        np.testing.assert_allclose(result["sigma_W"][()][:, :, straight], 6, rtol=1e-6)
+        np.testing.assert_allclose(ratios["R_W"][()][:, :, straight], 3 / 2, rtol=1e-6)
         np.testing.assert_allclose(result["sigma_bkg"][()][:, :, valid], 8)
         np.testing.assert_allclose(ratios["R_bkg"][()][:, :, valid], 2)
         ratio = ratios["R"][()][:, :, valid]
         assert ratio.max() > 4.9 and ratio.min() >= 4
-        expected = (3 + ratios["R"][()][:, :, straight]) / (2 + 1)
-        np.testing.assert_allclose(ratios["R_W"][()][:, :, straight], expected, rtol=1e-6)
 
 
 @pytest.fixture

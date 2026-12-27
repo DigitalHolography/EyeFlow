@@ -281,7 +281,12 @@ of the parent velocity conversion. Both methods share the same segment grid
 within a vessel class. Both vessel classes use the same arterial beat times.
 Each `PerBeat/Segments/Raw/{Artery,Vein}` group contains a Boolean
 `wall_mask` on lower-left `(x,y)` axes for the
-sampled bilateral strips. PNGs show these pixels in white on black or in
+sampled bilateral strips one pixel inside the original DopplerView mask.
+The background exclusion still extends two pixels outward. The same groups
+store `vessel_width_px` (px), `wall_area_fraction` (dimensionless) and
+`core_area_px2` (px²) on each vessel class's native `(k,r)` grid. See
+[segment geometry](arterial-channels.md#segment-geometry) for the sampling
+and missing-value rules. PNGs show sampled W pixels in white on black or in
 green over the vessel map. [Cross-recording correspondence](arterial-pairs.md)
 requires a reviewed map for each class.
 

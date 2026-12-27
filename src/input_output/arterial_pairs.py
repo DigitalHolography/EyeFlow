@@ -159,8 +159,17 @@ def _validate_source(source: h5py.File, vessel: schema.Vessel) -> _Recording:
         if _dataset(group, schema.BRANCH_LABELS).shape != (shape[2],):
             raise ValueError("Expected one native branch label per branch")
     for name in schema.SEGMENT_FIELDS:
-        if name in group and _dataset(group, name).shape != shape[2:]:
+        if name not in group:
+            continue
+        field = _dataset(group, name)
+        if field.shape != shape[2:]:
             raise ValueError(f"{name} must use axes (k,r)")
+        if name in schema.SEGMENT_QC_UNITS:
+            attrs = read_dataset_attrs(field)
+            unit = schema.SEGMENT_QC_UNITS[name]
+            if (not np.array_equal(attrs.get("dimDesc"), ["k", "r"])
+                    or not np.array_equal(attrs.get("unit"), unit)):
+                raise ValueError(f"{name} requires dimDesc (k,r) and unit {unit}")
     return recording
 
 

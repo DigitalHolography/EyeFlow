@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
+from math import isclose
 from numbers import Real
 
 import numpy as np
@@ -11,8 +12,17 @@ from scipy import ndimage as ndi
 
 from .segments import SegmentTopology
 
-WALL_RADIUS_PX = 2.0
+WALL_RADIUS_PX = 1.0
 SUBPIXELS_PER_AXIS = 10
+
+
+@dataclass(frozen=True)
+class SegmentQC:
+    """Static geometry on the (branch, radius) grid, in native pixel units."""
+
+    vessel_width_px: np.ndarray
+    wall_area_fraction: np.ndarray
+    core_area_px2: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -28,6 +38,7 @@ class VesselMasks:
     wall_right: np.ndarray
     wall_coverage: np.ndarray
     radius_px: float
+    qc: SegmentQC | None = None
 
     @cached_property
     def sampled_wall_mask(self) -> np.ndarray:
@@ -98,6 +109,63 @@ def _wall_labels(vessel: np.ndarray, labels: np.ndarray) -> np.ndarray:
     return np.where(rim & (highest == lowest), highest, labels)
 
 
+def _transverse_axis(rotation_degrees: float) -> np.ndarray:
+    """Direction of increasing x in the upright sampling frame, in native (x,y)."""
+    theta = np.deg2rad(rotation_degrees)
+    return np.array([np.cos(theta), np.sin(theta)])
+
+
+def _segment_width(
+    pixels: np.ndarray, centerline: np.ndarray, vessel: np.ndarray,
+    labels: np.ndarray, branch_id: int, rotation_degrees: float,
+) -> float:
+    """Median transverse chord through segment centerline pixels, in native pixels.
+
+    Measure to the first observed exterior on both sides, beyond the annulus
+    if necessary. Discard chords cut by the frame or an ambiguous branch.
+    """
+    if not np.isfinite(rotation_degrees):
+        return np.nan
+    seeds = pixels[centerline.ravel()[pixels]]
+    if seeds.size < 2:
+        # The projection fallback can point along a clipped vessel tip.
+        # Require enough native centerline points to establish a direction.
+        return np.nan
+
+    dx, dy = _transverse_axis(rotation_degrees)
+    step_x, step_y = int(np.sign(dx)), int(np.sign(dy))
+    # Distance along the chord between successive vertical/horizontal grid lines.
+    tx = 1.0 / abs(dx) if dx else np.inf
+    ty = 1.0 / abs(dy) if dy else np.inf
+    height, width = vessel.shape
+
+    def to_edge(x: int, y: int, sign: int) -> float:
+        next_x, next_y = tx / 2, ty / 2
+        while True:
+            distance = min(next_x, next_y)
+            # At a corner enter the diagonal cell, skipping zero-length contacts.
+            if isclose(next_x, distance, rel_tol=1e-12):
+                x += sign * step_x
+                next_x += tx
+            if isclose(next_y, distance, rel_tol=1e-12):
+                y += sign * step_y
+                next_y += ty
+            if not (0 <= x < width and 0 <= y < height):
+                return np.nan
+            if not vessel[y, x]:
+                return distance
+            if labels[y, x] != branch_id:
+                return np.nan
+
+    chords: list[float] = []
+    for pixel in seeds:
+        y, x = divmod(int(pixel), width)
+        chord = to_edge(x, y, -1) + to_edge(x, y, 1)
+        if np.isfinite(chord):
+            chords.append(chord)
+    return float(np.median(chords)) if chords else np.nan
+
+
 def _wall_sides(
     candidates: np.ndarray,
     vessel: np.ndarray,
@@ -111,10 +179,7 @@ def _wall_sides(
     if not candidates.size or not np.isfinite(rotation_degrees):
         return candidates[:0], candidates[:0]
 
-    # Increasing x after the sampling plan's rotation corresponds to
-    # (cos(theta), sin(theta)) in native (x, y). Inspect native pixels only.
-    theta = np.deg2rad(rotation_degrees)
-    right_xy = np.array([np.cos(theta), np.sin(theta)])
+    right_xy = _transverse_axis(rotation_degrees)
     offsets = np.rint(np.arange(1, reach + 1)[:, None] * right_xy).astype(np.intp)
     y, x = np.unravel_index(candidates, vessel.shape)
     height, width = vessel.shape
@@ -178,6 +243,9 @@ def build_vessel_masks(
     rv = np.empty(shape, dtype=object)
     left = np.empty(shape, dtype=object)
     right = np.empty(shape, dtype=object)
+    width = np.full(shape, np.nan)
+    wall_fraction = np.full(shape, np.nan)
+    core_area = np.full(shape, np.nan)
     coverage = _wall_coverage(vessel, radius_px)
     core = vessel & (coverage == 0)
     wall_labels = _wall_labels(vessel, labels)
@@ -185,15 +253,29 @@ def build_vessel_masks(
     reach = int(np.ceil(radius_px + np.sqrt(2)))
     for k, branch_id in enumerate(branches):
         branch = np.flatnonzero(vessel & (labels == branch_id))
-        edge = np.flatnonzero((coverage > 0) & (wall_labels == branch_id))
+        # Include the uniquely assigned rim for geometry, without changing RV.
+        native = np.flatnonzero(vessel & (wall_labels == branch_id))
         for r, annulus in enumerate(annuli):
             rv[k, r] = branch[annulus.ravel()[branch]]
-            candidates = edge[annulus.ravel()[edge]] if rv[k, r].size else edge[:0]
+            if not rv[k, r].size:
+                left[k, r] = right[k, r] = branch[:0]
+                continue
+            segment = native[annulus.ravel()[native]]
+            fractions = coverage.ravel()[segment]
             left[k, r], right[k, r] = _wall_sides(
-                candidates, vessel, core, wall_labels, int(branch_id),
+                segment[fractions > 0], vessel, core, wall_labels, int(branch_id),
                 rotations[r, k], reach,
             )
-    return VesselMasks(rv, left, right, coverage, float(radius_px))
+            width[k, r] = _segment_width(
+                rv[k, r], topology.centerline, vessel, wall_labels, int(branch_id), rotations[r, k],
+            )
+            # Erosion removes area even where the side checks reject a W sample.
+            core_area[k, r] = segment.size - fractions.sum(dtype=np.float64)
+            if left[k, r].size and right[k, r].size:
+                accepted = np.union1d(left[k, r], right[k, r])
+                wall_fraction[k, r] = coverage.ravel()[accepted].sum(dtype=np.float64) / segment.size
+    qc = SegmentQC(width, wall_fraction, core_area)
+    return VesselMasks(rv, left, right, coverage, float(radius_px), qc)
 
 
 def build_arterial_masks(

@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .arterial_inputs import BAND_LIMITS_HZ, WALL_MASK
+from .arterial_inputs import BAND_LIMITS_HZ, SEGMENT_QC_UNITS, WALL_MASK
 
 Vessel = Literal["artery", "vein"]
 SegmentIndex = Annotated[int, Field(ge=0, le=2**63 - 1)]
@@ -49,7 +49,7 @@ BRANCH_LABELS = "native_branch_labels"
 SEGMENT_FIELDS = (
     "segment_center_x_px", "segment_center_y_px", "lumen_pixel_count",
     "wall_left_pixel_count", "wall_right_pixel_count",
-    "wall_left_area_px2", "wall_right_area_px2",
+    "wall_left_area_px2", "wall_right_area_px2", *SEGMENT_QC_UNITS,
 )
 PHASE = "t"
 DURATIONS = "beat_duration_s"

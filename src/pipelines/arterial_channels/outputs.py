@@ -11,7 +11,7 @@ from calculations.vessel_channel_variants import channel_waveforms
 from input_output.schema import EyeFlowOutputPaths
 from input_output.schema.eyeflow_output import CHANNEL_VARIANTS
 from input_output.schema.arterial_inputs import (
-    ArterialPowers, BAND_LIMITS_HZ, CHANNEL_METHODS, CHANNEL_UNITS, WALL_MASK,
+    ArterialPowers, BAND_LIMITS_HZ, CHANNEL_METHODS, CHANNEL_UNITS, SEGMENT_QC_UNITS, WALL_MASK,
 )
 from input_output.schema.doppler_view import DV_ARTERY_MASK_PATH, DV_VEIN_MASK_PATH
 from input_output.schema.serialization import serialize_spatial_image
@@ -52,6 +52,26 @@ def _support(masks: VesselMasks, shape: tuple[int, int]) -> dict[str, tuple]:
     for axis, center in (("x", center_x), ("y", center_y)):
         outputs[f"segment_center_{axis}_px"] = center, {
             "dimDesc": ["k", "r"], "unit": "px", "origin": "lower_left", "index_base": 0,
+        }
+    if masks.qc is None:
+        raise ValueError("Export requires segment geometry from build_vessel_masks.")
+    definitions = {
+        "vessel_width_px": (
+            "median transverse width between observed native mask edges at centerline pixels, "
+            "NaN with fewer than two centerline pixels or no complete chord"
+        ),
+        "wall_area_fraction": (
+            "fractional area of sampled bilateral strips divided by native segment area "
+            "including the uniquely assigned rim, NaN without bilateral support"
+        ),
+        "core_area_px2": (
+            "fractional area retained after inward disk erosion in the native segment, "
+            "before side selection"
+        ),
+    }
+    for name, unit in SEGMENT_QC_UNITS.items():
+        outputs[name] = getattr(masks.qc, name), {
+            "dimDesc": ["k", "r"], "unit": unit, "definition": definitions[name],
         }
     valid = (outputs["wall_left_pixel_count"][0] > 0) & (outputs["wall_right_pixel_count"][0] > 0)
     outputs["valid_segments"] = valid, {

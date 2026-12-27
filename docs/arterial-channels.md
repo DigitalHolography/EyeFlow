@@ -18,8 +18,8 @@ Every signal in `<stem>_EF.h5` follows this case-sensitive path.
 | `ProcessingMoments` | `sigma`, `sigma_W`, `sigma_bkg` | kHz |
 | `ProcessingBandRatio` | `R`, `R_W`, `R_bkg` | dimensionless |
 
-The suffix `_W` means Wall. Both wall channels sample the two strips just
-inside the vessel lumen.
+The suffix `_W` means Wall. Both wall channels sample a one-pixel strip
+just inside each side of the original vessel mask.
 
 Choose `Artery` or `Vein` for the vessel. Both use the same arterial beat
 boundaries and durations. Each has its own branch and radius grid. EyeFlow
@@ -170,18 +170,19 @@ subtraction or beat averaging is applied.
 ### Sampling regions
 
 - **RV** covers the lumen pixels of a branch in its full radial annulus.
-- **W (Wall)** samples the **first two pixels inside each wall**, starting at
+- **W (Wall)** samples the **first pixel inside each wall**, starting at
   the original DopplerView mask edge (`/segmentation/Retina/artery_mask` or
   `/segmentation/Retina/vein_mask`).
-  EyeFlow erodes that mask inward by two pixels before applying branch labels
-  or annular cuts. Along a horizontal or vertical wall both rows contribute
-  fully. On oblique or curved walls EyeFlow estimates the area inside the
-  strip by testing a disk at 10 × 10 subpixel centers. All powers remain on
-  their native grid.
-- Branch watershed removes the outer pixel layer from RV. For W only, an
-  unlabeled vessel edge pixel can contribute when the neighboring labels
-  identify a single branch. Each side must face an observed exterior and
-  have a fully retained core of the same branch in the opposite direction.
+  EyeFlow erodes that mask inward by one pixel before applying branch labels
+  or annular cuts. Along a horizontal or vertical vessel, one row or column
+  contributes on each side. On oblique or curved walls EyeFlow estimates
+  the area inside the strip by testing a disk at 10 × 10 subpixel centers.
+  All powers remain on their native grid.
+- Branch watershed removes the outer pixel layer from RV. For W and its
+  geometry checks, an unlabeled vessel edge pixel can contribute when
+  the neighboring labels identify a single branch. Each side must face an
+  observed exterior and have a fully retained core of the same branch in
+  the opposite direction.
   Both sides must contribute. The mask is fixed in HD coordinates. It
   assumes prior registration and does not track local pulsatile wall motion.
   Near-zero velocity in these strips remains a hypothesis.
@@ -197,9 +198,11 @@ one segment with support on both sides. All other pixels are 0. Overlapping
 samples count once. Like other EyeFlow masks, it uses lower-left `(x,y)`
 coordinates and stores 0 and 1 as uint8 with `original_class="bool"`.
 
-The full `ImageFeatures/<Artery or Vein>/Mask/InnerNeighborhood` can include unsampled
-edges. The separate `wall_left_mask` and `wall_right_mask` retain evidence
-from one-sided segments. Use `wall_coverage` for fractional areas.
+The general `ImageFeatures/<Artery or Vein>/Mask/InnerNeighborhood` still
+uses the two-pixel neighborhood radius and can include unsampled edges.
+Use `wall_mask` to check the actual one-pixel W measurements.
+The separate `wall_left_mask` and `wall_right_mask` retain evidence from
+one-sided segments. Use `wall_coverage` for fractional areas before side selection.
 
 For a visual check, open either PNG in the EF output directory. Replace
 `<vessel>` with `artery` or `vein`.
@@ -226,6 +229,40 @@ with h5py.File("scan_EF.h5", "r") as f:
     R_W = bands["R_W"][:, 0, :, :]
     mask = moments["wall_mask"][()].T[::-1].astype(bool)
 ```
+
+## Segment geometry
+
+Both methods store the same three static arrays under
+`/<method>/Velocity/PerBeat/Segments/Raw/<vessel>/`. Use `ProcessingMoments`
+or `ProcessingBandRatio` for the method and `Artery` or `Vein` for the vessel.
+Index each array by `(k,r)` in that vessel's branch and radius grid. An
+empty lumen segment has NaN for all three.
+
+| Dataset | Unit | Definition |
+|---|---|---|
+| `vessel_width_px` | px | Median distance between the two observed vessel edges, measured across the vessel through centerline pixels in the segment. |
+| `wall_area_fraction` | 1 | Area of both sampled W strips, weighted by fractional pixel coverage, divided by the native segment area. NaN without bilateral support. |
+| `core_area_px2` | px² | Area of the native segment that remains after the one-pixel erosion. Each pixel contributes one minus its `wall_coverage`. |
+
+Width follows the transverse direction used for side selection. Each line
+continues past annular cuts to the original mask edges. EyeFlow discards
+lines that leave the image or cross an ambiguous branch boundary. Width is
+NaN for fewer than two centerline pixels, an unresolved direction or no
+complete line. This prevents a fallback angle at a vessel tip from turning
+a length along the vessel into a width estimate. Width availability does
+not change W sampling or the two area measurements.
+
+The area measurements include the outer rim assigned unambiguously to
+the branch. Dividing by `lumen_pixel_count` would omit that rim. Core area
+is measured before side selection, so pixels rejected by the side checks
+do not become core. For a straight five-pixel-wide vessel spanning ten
+complete rows, width is 5 px, wall fraction is 2/5 and core area is 30 px².
+
+Straight vessels aligned with the grid need at least three pixels across
+for one full core pixel between the strips. With one or two pixels across,
+the core disappears and the W channels remain NaN. At bends, branches and
+oblique edges, check `valid_segments` directly. A positive fractional core
+area alone does not establish bilateral support.
 
 ## Timing and quality checks
 
