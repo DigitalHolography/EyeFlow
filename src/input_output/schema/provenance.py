@@ -5,14 +5,17 @@ from __future__ import annotations
 import h5py
 from input_output.readers.nodes import is_group
 
-from .eyeflow_output import EyeFlowOutputPaths, VELOCITY_WORKFLOW_ROOTS
+from .eyeflow_output import CHANNEL_VARIANTS, EyeFlowOutputPaths, VELOCITY_WORKFLOW_ROOTS
 
 
-# The raw spectral channels share the segment hierarchy with calibrated velocity.
-# Their local HD sources, units and mask definitions are independent of that calibration.
-_RAW_CHANNEL_ROOTS = tuple(
-    "/" + EyeFlowOutputPaths.active().vessel_channels_root(method, vessel) + "/"
+# Spectral measurements share the velocity hierarchy but have their own units
+# and HD sources. Keep the calibration of sibling ArterySignal/VeinSignal datasets.
+_SPECTRAL_CHANNEL_ROOTS = tuple(
+    "/" + EyeFlowOutputPaths.vessel_channels_root(
+        method, vessel, period=period, scope=scope, signal=signal, band_limited=limited,
+    ) + "/"
     for method in VELOCITY_WORKFLOW_ROOTS for vessel in ("artery", "vein")
+    for scope in ("Global", "Segments") for period, signal, limited in CHANNEL_VARIANTS
 )
 INHERITED_PROVENANCE_KEYS_ATTR = "inherited_provenance_keys"
 PROCESSING_SUMMARY_KEYS = frozenset({
@@ -56,9 +59,9 @@ def inherited_provenance(h5obj: h5py.Group | h5py.Dataset) -> dict[str, object]:
         groups.append(group)
         group = group.parent
     result = {}
-    raw_channels = (h5obj.name + "/").startswith(_RAW_CHANNEL_ROOTS)
+    spectral_channels = (h5obj.name + "/").startswith(_SPECTRAL_CHANNEL_ROOTS)
     for group in reversed(groups):
-        if not raw_channels and group.name.strip("/") in _WORKFLOW_SUMMARY_KEYS:
+        if not spectral_channels and group.name.strip("/") in _WORKFLOW_SUMMARY_KEYS:
             result.update({
                 key: group.attrs[key]
                 for key in processing_summary_keys(group.name)

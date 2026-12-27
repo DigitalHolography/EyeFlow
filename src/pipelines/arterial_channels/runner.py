@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 import numpy as np
 
+from app_settings import UserSettings
 from calculations.arterial_channels import compute_vessel_channels
 from calculations.topology.arterial_masks import build_vessel_masks
 from calculations.topology.morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX, dilate_background_mask
@@ -63,13 +64,11 @@ def _measure(ctx: PipelineContext) -> None:
     )
     channels = {}
     wall_support = {}
+    harmonics = UserSettings.current().band_limited_harmonics
     for vessel, measurements in signals.items():
-        # Keep the same missed intervals in both vessels without inventing beats.
-        for values in measurements.per_beat.values():
-            values[:, missed] = np.nan
         channels.update(pack_vessel_channels(
             measurements, masks[vessel], powers, boundaries, missed,
-            plans[vessel].native.branch_ids, vessel=vessel,
+            plans[vessel].native.branch_ids, vessel=vessel, harmonics=harmonics,
         ))
         wall_support[vessel] = native[vessel], masks[vessel].sampled_wall_mask
     ctx.dag.handoff("channels", channels)

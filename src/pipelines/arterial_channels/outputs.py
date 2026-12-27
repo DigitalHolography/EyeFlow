@@ -1,4 +1,4 @@
-"""HDF5 contract for uncorrected segment channels and sampling support."""
+"""HDF5 contract for global and segment waveforms and their sampling support."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import numpy as np
 from calculations.arterial_channels import VesselChannels
 from calculations.topology.arterial_masks import VesselMasks, SUBPIXELS_PER_AXIS
 from calculations.topology.morphology import DEFAULT_BACKGROUND_MASK_RADIUS_PX
+from calculations.vessel_channel_variants import channel_waveforms
 from input_output.schema import EyeFlowOutputPaths
+from input_output.schema.eyeflow_output import CHANNEL_VARIANTS
 from input_output.schema.arterial_inputs import (
     ArterialPowers, BAND_LIMITS_HZ, CHANNEL_METHODS, CHANNEL_UNITS, WALL_MASK,
 )
@@ -58,9 +60,108 @@ def _support(masks: VesselMasks, shape: tuple[int, int]) -> dict[str, tuple]:
     return outputs
 
 
+def _signal_attrs(
+    name: str, vessel: str, powers: ArterialPowers, *, scope: str, period: str, signal: str,
+) -> dict[str, object]:
+    """Describe the signal independently of its sibling calibrated velocity."""
+    method = CHANNEL_METHODS[name]
+    reference = EyeFlowOutputPaths.vessel_channels_root(method, vessel)
+    sigma = method == "doppler_moments"
+    inner = name.endswith("_I")
+    mean = "coverage-weighted pixel means" if inner else "equal pixel means"
+    if period == "Continuous":
+        axes = ["frame", "k", "r"] if scope == "Segments" else ["frame"]
+        reduction = f"{mean}, then root or ratio at each native frame"
+    else:
+        axes = ["t", "b", "k", "r"] if scope == "Segments" else ["b", "t"]
+        reduction = (
+            f"{mean}, linear phase interpolation of powers, then root or ratio"
+            if signal == "Raw" else
+            f"{mean}, native root or ratio, continuous filtering, then linear phase interpolation"
+        )
+    attrs = {
+        "vessel": vessel, "velocity_conversion_applied": False,
+        "quantity": "spectral_width" if sigma else "mean_psd_ratio",
+        "dimDesc": axes, "unit": CHANNEL_UNITS[name],
+        "region": {"bkg": "interpolated lumen", "I": "bilateral inner strips"}.get(
+            name.partition("_")[2], "lumen"),
+        "spatial_support": "unique sampled pixels" if scope == "Global" else "individual segment",
+        "reduction": reduction,
+        "definition": ("sqrt(mean M2 / full-field mean M0) / 1000" if sigma
+                       else "mean high-band PSD / mean low-band PSD"),
+        "source_paths": [video.name for video in (powers.videos[:2] if sigma else powers.videos[2:])],
+        "signal_source": signal.lower(), "dt_seconds": powers.frame_interval_s,
+    }
+    # Keep raw segment datasets self-contained when copied into reviewed pair files.
+    if (scope, period, signal) != ("Segments", "PerBeat", "Raw"):
+        attrs["sampling_group"] = f"/{reference}"
+    if period == "PerBeat":
+        attrs.update(
+            phase_endpoint="excluded",
+            beat_interpolation="linear_powers" if signal == "Raw" else "linear_filtered_channel",
+        )
+    return attrs
+
+
+def _pack_waveforms(
+    signals: VesselChannels, powers: ArterialPowers, boundaries: np.ndarray,
+    missed: np.ndarray, vessel: str, harmonics: int,
+) -> dict[str, tuple]:
+    """Process one channel and spatial scope at a time using the shared beat clock."""
+    from pipelines.velocity_analysis.outputs.continuous import continuous_filter_attrs
+
+    outputs = {}
+    filter_attrs = continuous_filter_attrs(powers.frame_interval_s)
+    for scope, continuous, beats in (
+        ("Segments", signals.continuous, signals.per_beat),
+        ("Global", signals.global_continuous, signals.global_per_beat),
+    ):
+        for name in CHANNEL_UNITS:
+            raw, filtered = channel_waveforms(
+                continuous[name], beats[name], boundaries=boundaries, missed=missed,
+                dt_seconds=powers.frame_interval_s, cutoff_hz=DEFAULT_VELOCITY_SIGNAL_LOWPASS_HZ,
+                harmonics=harmonics,
+            )
+            method = CHANNEL_METHODS[name]
+            for period, signal, limited in CHANNEL_VARIANTS:
+                root = EyeFlowOutputPaths.vessel_channels_root(
+                    method, vessel, scope=scope, period=period, signal=signal, band_limited=limited,
+                )
+                series = raw if signal == "Raw" else filtered
+                attrs = _signal_attrs(name, vessel, powers, scope=scope, period=period, signal=signal)
+                if signal == "Filtered":
+                    attrs.update(filter_attrs)
+                    parent = EyeFlowOutputPaths.vessel_channels_root(
+                        method, vessel, scope=scope, period="Continuous",
+                        signal="Raw" if period == "Continuous" else "Filtered",
+                    )
+                    attrs["source_path"] = f"/{parent}/{name}"
+                if limited:
+                    parent = EyeFlowOutputPaths.vessel_channels_root(method, vessel, scope=scope, signal=signal)
+                    attrs.update(
+                        source_path=f"/{parent}/{name}",
+                        band_limit_harmonics=harmonics,
+                        band_limit_method="fourier_harmonic_truncation",
+                        band_limit_highest_retained_harmonic=min(harmonics, signals.t.size // 2),
+                        band_limit_includes_DC=True,
+                        band_limit_reconstruction="matlab_magnitude",
+                        band_limit_boundary="periodic_within_each_beat",
+                    )
+                    values = series.band_limited
+                elif period == "PerBeat":
+                    values = series.per_beat
+                else:
+                    values = series.continuous
+                if scope == "Global" and period == "PerBeat":
+                    values = values.T
+                outputs[f"{root}/{name}"] = values, attrs
+    return outputs
+
+
 def pack_vessel_channels(
     signals: VesselChannels, masks: VesselMasks, powers: ArterialPowers,
     boundaries: np.ndarray, missed: np.ndarray, branch_labels: np.ndarray, *, vessel: str,
+    harmonics: int,
 ) -> dict[str, tuple]:
     """Split the six measurements by method, with identical timing and support in each."""
     schema = EyeFlowOutputPaths.active()
@@ -74,23 +175,7 @@ def pack_vessel_channels(
         "radius_pixels": masks.radius_px, "footprint": "disk",
         "definition": "union of sampled inner strips of all segments with bilateral support",
     }
-    channels = {}
-    for name, unit in CHANNEL_UNITS.items():
-        mean = "coverage-weighted pixel means" if name.endswith("_I") else "equal pixel means"
-        method = CHANNEL_METHODS[name]
-        root = schema.vessel_channels_root(method, vessel)
-        channels[f"{root}/{name}"] = signals.per_beat[name], {
-            "vessel": vessel, "velocity_conversion_applied": False,
-            "quantity": "spectral_width" if method == "doppler_moments" else "mean_psd_ratio",
-            "dimDesc": ["t", "b", "k", "r"], "unit": unit,
-            "region": {"bkg": "interpolated lumen", "I": "bilateral inner strips"}.get(
-                name.partition("_")[2], "lumen"),
-            "reduction": f"{mean}, linear phase interpolation of powers, then root or ratio",
-            "definition": ("sqrt(mean M2 / full-field mean M0) / 1000" if name.startswith("sigma")
-                           else "mean high-band PSD / mean low-band PSD"),
-            "source_paths": [video.name for video in (
-                powers.videos[:2] if name.startswith("sigma") else powers.videos[2:])],
-        }
+    channels = _pack_waveforms(signals, powers, boundaries, missed, vessel, harmonics)
     outputs.update({
         "t": (signals.t, {"unit": "1", "dimDesc": ["t"], "grid": "j/97, j=0..96"}),
         "beat_duration_s": (signals.beat_duration_s, {"unit": "s", "dimDesc": ["b"]}),

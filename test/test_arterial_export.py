@@ -1,14 +1,17 @@
 """Integration with the standard EyeFlow graph, native HD videos and EF writer."""
 
 import json
+from itertools import product
 from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 from PIL import Image
+from scipy.interpolate import interp1d
 
 from app_settings import UserSettings
+from calculations.math import band_limit, butter_lowpass_filtfilt
 from calculations.topology.arterial_masks import ArterialMasks
 from input_output.output_manager import OutputManager
 from input_output.readers.h5 import RawH5SourceReader
@@ -28,6 +31,12 @@ SETTINGS = {
 }
 LOW = "band_5_3000.0_9000"
 HIGH = "band_0_9e3_18000"
+HARMONICS = 3  # exercise a setting distinct from the usual 12
+STAGES = (
+    ("Continuous", "Raw"), ("Continuous", "Filtered"),
+    ("PerBeat", "Raw"), ("PerBeat", "Filtered"),
+    ("PerBeat", "Raw/BandLimited"), ("PerBeat", "Filtered/BandLimited"),
+)
 
 
 def _recording(tmp_path: Path, centers=(23, 86, 154, 222)) -> HoloRunLayout:
@@ -108,6 +117,63 @@ def _check_vessel(output, layout, vessel, reference):
     return moments, bands
 
 
+def _check_channel_layout(output, vessel, timing):
+    """Check all six stages in both scopes against the continuous and beat clocks."""
+    starts = timing["beat_start_frame"][()]
+    durations = timing["beat_stop_frame"][()] - starts
+    phase_frames = starts + (np.arange(97)[:, None] / 97) * durations
+    grid = timing["valid_segments"].shape
+    expected_paths = set()
+    for name, unit in CHANNEL_UNITS.items():
+        root = "ProcessingMoments" if name.startswith("sigma") else "ProcessingBandRatio"
+        for scope in ("Global", "Segments"):
+            segments = scope == "Segments"
+            series = {}
+            for clock, stage in STAGES:
+                path = f"{root}/Velocity/{clock}/{scope}/{stage}/{vessel}/{name}"
+                expected_paths.add(path)
+                ds = output[path]
+                attrs = read_dataset_attrs(ds)
+                if clock == "Continuous":
+                    shape = (245, *grid) if segments else (245,)
+                    axes = ["frame", "k", "r"] if segments else ["frame"]
+                else:
+                    shape = (97, 3, *grid) if segments else (3, 97)
+                    axes = list("tbkr") if segments else ["b", "t"]
+                assert ds.shape == shape and ds.dtype == np.float32, path
+                assert list(attrs["dimDesc"]) == axes, path
+                assert attrs["unit"] == unit and attrs["vessel"] == vessel.lower(), path
+                assert not attrs["velocity_conversion_applied"], path
+                assert not {"velocity_unit", "velocity_conversion_coefficient"}.intersection(attrs), path
+                if stage.startswith("Filtered"):
+                    assert attrs["filter_method"] == "butterworth_filtfilt"
+                    assert attrs["filter_order"] == 4 and attrs["filter_cutoff_hz"] == 15
+                if stage.endswith("BandLimited"):
+                    assert attrs["band_limit_harmonics"] == HARMONICS
+                    assert attrs["band_limit_reconstruction"] == "matlab_magnitude"
+                values = ds[()]
+                # Put the phase axis first for both scopes, after checking disk layout.
+                series[clock, stage] = values.T if axes == ["b", "t"] else values
+                assert np.isfinite(values).any(), path
+
+            raw = series["Continuous", "Raw"]
+            filtered = butter_lowpass_filtfilt(
+                raw, dt_seconds=np.float32(.01), lowpass_freq_hz=np.float32(15), order=4, axis=0,
+            )
+            np.testing.assert_allclose(series["Continuous", "Filtered"], filtered, rtol=2e-6)
+            reference = interp1d(np.arange(245), filtered, axis=0)(phase_frames)
+            np.testing.assert_allclose(series["PerBeat", "Filtered"], reference, rtol=2e-6)
+            for source in ("Raw", "Filtered"):
+                limited = band_limit(
+                    series["PerBeat", source], harmonics=HARMONICS,
+                    reconstruction="matlab_magnitude", axis=0,
+                )
+                np.testing.assert_allclose(
+                    series["PerBeat", source + "/BandLimited"], limited, rtol=2e-6,
+                )
+    return expected_paths
+
+
 def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_service):
     layout = _recording(tmp_path)
     # Give the true mask rim distinct powers. Starting at the watershed
@@ -117,6 +183,13 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
             hd["moment2"][:, y, 24:76] = 6000 ** 2
             hd[LOW][:, y, 24:76] = 2
             hd[HIGH][:, y, 24:76] = 3
+        # A 25 Hz ripple in the arterial high band distinguishes low-pass filtering
+        # from a straight copy, without changing primary-moment pulse detection.
+        hd[HIGH][::4, 29:36, 24:53] += .8
+        # Unequal LF weights distinguish a ratio of pooled powers from a
+        # spatial average of ratios even where every local ratio is valid.
+        hd[LOW][::3, 29:36, 57:76] *= 2
+        hd[HIGH][::3, 29:36, 57:76] *= 2
     catalog, _ = load_pipeline_catalog()
     plan = PipelineDAG(catalog).resolve_targets(["arterial_channels"])
     assert not next(item for item in catalog if item.name == "arterial_channels").default_selected
@@ -124,13 +197,31 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
     path = run_pipelines_to_output(
         output_manager=OutputManager(layout), pipelines=plan.descriptors,
         target_names=plan.targets, holodoppler_h5=layout.hd_h5, dopplerview_h5=layout.dv_h5,
-        settings=UserSettings(values={"velocity_estimation_method": "both"}),
+        settings=UserSettings(values={
+            "velocity_estimation_method": "both", "band_limited_harmonics": HARMONICS,
+        }),
     )
     schema = EyeFlowOutputPaths.active()
     with h5py.File(path) as output:
         assert "Processing/ArterialChannels" not in output
         result, ratios = _check_vessel(output, layout, "artery", DV_ARTERY_MASK_PATH)
         vein, vein_ratios = _check_vessel(output, layout, "vein", DV_VEIN_MASK_PATH)
+        expected = _check_channel_layout(output, "Artery", result)
+        expected.update(_check_channel_layout(output, "Vein", vein))
+        paths = []
+        output.visit(paths.append)
+        actual = {path for path in paths if path.rsplit("/", 1)[-1] in CHANNEL_UNITS}
+        assert len(expected) == 144
+        assert actual == expected
+        # Count each native pixel only once, including at overlapping annuli.
+        lumen = result["lumen_mask"][()].T[::-1].astype(bool)
+        with h5py.File(layout.hd_h5) as hd:
+            ph = hd[HIGH][()][:, lumen].mean(axis=1, dtype=np.float64)
+            pl = hd[LOW][()][:, lumen].mean(axis=1, dtype=np.float64)
+        expected_global_ratio = ph / pl
+        global_bands = output["ProcessingBandRatio/Velocity/Continuous/Global"]
+        np.testing.assert_allclose(global_bands["Raw/Artery/R"][()], expected_global_ratio, rtol=1e-6)
+        assert np.max(np.abs(global_bands["Filtered/Artery/R"][()] - expected_global_ratio)) > .1
         for key in ("t", "beat_duration_s", "beat_start_frame", "beat_stop_frame"):
             np.testing.assert_array_equal(result[key][()], vein[key][()])
         assert not (vein["wall_mask"][()] & result["wall_mask"][()]).any()
@@ -146,6 +237,14 @@ def test_selectable_export_uses_real_timing_and_writer(tmp_path, inline_output_s
         assert result["fft_size"][()] == 256
         starts = result["beat_start_frame"][()]
         stops = result["beat_stop_frame"][()]
+        # The raw global ratio interpolates each pooled power before division.
+        phase_frames = starts[:, None] + (stops - starts)[:, None] * (np.arange(97) / 97)
+        samples = np.arange(len(ph))
+        raw_global = np.interp(phase_frames, samples, ph) / np.interp(phase_frames, samples, pl)
+        np.testing.assert_allclose(
+            output["ProcessingBandRatio/Velocity/PerBeat/Global/Raw/Artery/R"][()],
+            raw_global, rtol=1e-6,
+        )
         anchors = output[schema.cardiac_cycle.systolic_peak_frame_indices][()]
         np.testing.assert_array_equal(starts, anchors[:-1])
         np.testing.assert_array_equal(stops, anchors[1:])
@@ -318,10 +417,18 @@ def test_suspected_missed_beat_keeps_timing_but_marks_all_channels_missing(
                 result = output[f"{root}/Velocity/PerBeat/Segments/Raw/{vessel}"]
                 np.testing.assert_array_equal(result["suspected_missed_beat"][()], [0, 0, 1, 0])
                 np.testing.assert_allclose(result["beat_duration_s"][()], [.4, .4, .8, .4])
-                for name in (prefix, prefix + "_I", prefix + "_bkg"):
-                    values = result[name][()]
-                    assert np.isnan(values[:, 2]).all()
-                    assert np.isfinite(values[:, [0, 1, 3]]).any(axis=(0, 2, 3)).all()
+                start, stop = result["beat_start_frame"][2], result["beat_stop_frame"][2]
+                names = (prefix, prefix + "_I", prefix + "_bkg")
+                for scope, (clock, stage), name in product(("Segments", "Global"), STAGES, names):
+                    path = f"{root}/Velocity/{clock}/{scope}/{stage}/{vessel}/{name}"
+                    values = output[path][()]
+                    if clock == "Continuous":
+                        interval = values[start:stop].reshape(stop - start, -1)
+                        assert np.isfinite(interval).any(axis=1).all(), path
+                    else:
+                        beats = np.swapaxes(values, 0, 1) if scope == "Segments" else values
+                        missing = np.isnan(beats.reshape(4, -1)).all(axis=1)
+                        np.testing.assert_array_equal(missing, [False, False, True, False])
 
 
 @pytest.mark.parametrize("reason", ["empty_vein", "disc_fallback"])

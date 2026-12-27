@@ -1,36 +1,62 @@
-# Beat-resolved channels for arteries and veins
+# Continuous and beat-resolved channels for arteries and veins
 
-Select `arterial_channels` in the pipeline library to write six raw measurements
-for each vessel class. This optional target keeps its existing name so saved
-pipeline selections work. EyeFlow resolves the topology and velocity dependencies.
+Select `arterial_channels` in the pipeline library to write six spectral
+measurements for each vessel class. This optional target keeps its existing
+name so saved pipeline selections work. EyeFlow resolves the topology and
+velocity dependencies automatically.
 
-## HDF5 locations
+## Find a signal in the acquisition HDF5
 
-The HDF5 spelling of beat-resolved is `PerBeat`. Each row below is one group
-in `<stem>_EF.h5`. Append a dataset name to read its four-dimensional array.
+Every signal in `<stem>_EF.h5` follows this case-sensitive path.
 
-| Group | Datasets | Units |
+```text
+/<method>/Velocity/<period>/<scope>/<variant>/<vessel>/<channel>
+```
+
+| Method | Channels | Unit |
 |---|---|---|
-| `/ProcessingMoments/Velocity/PerBeat/Segments/Raw/Artery` | `sigma`, `sigma_I`, `sigma_bkg` | kHz |
-| `/ProcessingBandRatio/Velocity/PerBeat/Segments/Raw/Artery` | `R`, `R_I`, `R_bkg` | dimensionless |
-| `/ProcessingMoments/Velocity/PerBeat/Segments/Raw/Vein` | `sigma`, `sigma_I`, `sigma_bkg` | kHz |
-| `/ProcessingBandRatio/Velocity/PerBeat/Segments/Raw/Vein` | `R`, `R_I`, `R_bkg` | dimensionless |
+| `ProcessingMoments` | `sigma`, `sigma_I`, `sigma_bkg` | kHz |
+| `ProcessingBandRatio` | `R`, `R_I`, `R_bkg` | dimensionless |
 
-Both vessel classes use the same arterial beat boundaries, phase samples and
-durations. Branch and radius indices are local to the vessel class. Each
-method group repeats the timing, mask and grid information for that class.
-The measured channels themselves appear only in their respective groups.
+Choose `Artery` or `Vein` for the vessel. Both use the same arterial beat
+boundaries and durations. Each has its own branch and radius grid. EyeFlow
+writes all six variants below at both scopes, giving 144 float32 signal arrays
+when both vessel classes have sampled segments.
 
-The raw target writes **both** groups even when only one calibrated velocity
-method is selected. Use `execution_variants_completed` to check which velocity
-methods finished. The existing `Raw/ArterySignal` and `Raw/VeinSignal`
-datasets keep their mm/s calibration. Use the raw channels' own `unit`,
-`quantity` and `source_paths` for spectral measurements. With `bandratio`
-alone, the velocity reader must also recognize a usable band pair.
+| Period | Variant | `Global` axes | `Segments` axes |
+|---|---|---|---|
+| `Continuous` | `Raw` | `(frame,)` | `(frame,k,r)` |
+| `Continuous` | `Filtered` | `(frame,)` | `(frame,k,r)` |
+| `PerBeat` | `Raw` | `(b,t)` | `(t,b,k,r)` |
+| `PerBeat` | `Filtered` | `(b,t)` | `(t,b,k,r)` |
+| `PerBeat` | `Raw/BandLimited` | `(b,t)` | `(t,b,k,r)` |
+| `PerBeat` | `Filtered/BandLimited` | `(b,t)` | `(t,b,k,r)` |
+
+For example, the following paths select a continuous venous ratio, an
+arterial waveform at each segment, and a filtered and band-limited global
+venous waveform.
+
+```text
+/ProcessingBandRatio/Velocity/Continuous/Global/Raw/Vein/R
+/ProcessingMoments/Velocity/PerBeat/Segments/Raw/Artery/sigma_I
+/ProcessingMoments/Velocity/PerBeat/Global/Filtered/BandLimited/Vein/sigma_bkg
+```
+
+Each `PerBeat/Segments/Raw/<vessel>` group holds the sampling masks, grid,
+phase vector `t` and beat durations for the same vessel and method. The
+`sampling_group` attribute on the other representations points there.
+Derived signals also record the input signal in `source_path` where applicable.
+
+The target writes both method families even when only one calibrated velocity
+method is selected. Check `execution_variants_completed` for the velocity methods
+that finished. The existing `ArterySignal` and `VeinSignal` datasets keep
+their mm/s calibration and their own phase grid. Use each spectral channel's
+`unit`, `quantity` and `source_paths`. With `bandratio` alone, the velocity
+reader must also recognize a usable band pair.
 
 When an optic-disc fallback disables venous measurements or no vein segments
-are sampled, EyeFlow logs the reason and omits the two `Vein` groups.
-It still excludes both vessel masks when estimating the background.
+are sampled, EyeFlow logs the reason and omits the `Vein` channels. It still
+excludes both vessel masks when estimating the background.
 
 ## Run the export
 
@@ -89,15 +115,22 @@ and veins independently and use a separate manifest for each.
 
 ## How to read the measurements
 
-Each float32 array has axes `(t,b,k,r)` for cardiac phase, beat, branch and radial
-position. One `(k,r)` selects a segment. RV uses equal pixel weights.
+The indices `t`, `b`, `k` and `r` denote cardiac phase, beat, branch and radial
+position. One `(k,r)` selects a segment. Global waveforms follow EyeFlow's
+beat-first convention. For example, `global_signal[0, :]` and
+`segment_signal[:, 0, k, r]` give the same beat at the two scopes.
+
+For each vessel class, Global pools the union of all sampled segment lumens
+for RV and BKG and the union of sampled bilateral strips for I. A pixel
+shared by multiple segments contributes once. EyeFlow averages **powers**
+over the union before taking any square root or ratio. RV uses equal pixel weights.
 For I, each power mean is the sum of power times fractional strip coverage
 divided by the sum of those coverages across both walls. F is the full-field
 mean of M0, shared by all segments and all three spectral widths.
 L and H are the native low and high mean PSDs. The subscript BKG denotes
 local power interpolation.
 
-| Dataset | Value after spatial averaging and phase interpolation | Unit |
+| Dataset | Raw measurement | Unit |
 |---|---|---|
 | `sigma` | √(mean_RV(M2) / F) / 1000 | kHz |
 | `sigma_bkg` | √(mean_RV(M2_BKG) / F) / 1000 | kHz |
@@ -107,9 +140,31 @@ local power interpolation.
 | `R_I` | mean_I(H) / mean_I(L) | 1 |
 
 HD M2 uses squared Hz. Division by 1000 converts the resulting width to kHz.
-The six channels receive no gain, velocity conversion, background subtraction,
-temporal smoothing or beat averaging. The code linearly interpolates the
-mean powers and F to a common phase grid before division or square root.
+All representations keep the same units. No velocity gain, background
+subtraction or beat averaging is applied.
+
+### Processing order
+
+1. **Continuous Raw** computes the six measurements for every native frame,
+   including partial beats at the start and end.
+2. **PerBeat Raw** linearly interpolates the mean powers and F to 97 phases
+   per beat before taking roots or ratios. This preserves the original
+   unsmoothed segment measurements and the same rule applies to Global.
+3. **Continuous Filtered** applies EyeFlow's fourth-order, zero-phase 15 Hz
+   Butterworth low-pass to each completed continuous channel independently.
+   As in EyeFlow's velocity filter, the normalized cutoff is capped at 0.99
+   of Nyquist and signals of 12 frames or fewer pass through unchanged.
+4. **PerBeat Filtered** samples that filtered channel linearly at the same
+   97 phases. Both beat representations exclude the next beat's first sample.
+5. **BandLimited** reconstructs each raw or filtered beat independently
+   from its own 97 phases using the velocity magnitude convention. EyeFlow
+   retains DC, doubles the selected positive Fourier coefficients, zeroes the
+   others and takes the magnitude of the inverse FFT. The setting
+   `band_limited_harmonics` defaults to 12 beyond DC and is capped at 48
+   on this grid. Magnitude reconstruction can change the mean. Use Raw for
+   unmodified levels and peak comparisons.
+
+### Sampling regions
 
 - **RV** covers the lumen pixels of a branch in its full radial annulus.
 - **I** samples the **first two pixels inside each wall**, starting at
@@ -133,7 +188,7 @@ mean powers and F to a common phase grid before division or square root.
 
 ## Check the inner strips
 
-Each of the four groups contains `wall_mask`, a Boolean mask on the original
+Each `PerBeat/Segments/Raw/<vessel>` group contains `wall_mask`, a Boolean mask on the original
 image grid. A pixel is 1 if it contributes to either inner strip of at least
 one segment with support on both sides. All other pixels are 0. Overlapping
 samples count once. Like other EyeFlow masks, it uses lower-left `(x,y)`
@@ -172,7 +227,7 @@ with h5py.File("scan_EF.h5", "r") as f:
 ## Timing and quality checks
 
 EyeFlow uses the steepest systolic upstroke of its primary arterial moment
-velocity as an onset proxy. The detector alone uses a 15 Hz low-pass filter.
+velocity as an onset proxy. Timing uses its own 15 Hz low-pass filter.
 Check the boundaries on a pulse trace, especially after exercise. The steepest
 rise can follow the pulse foot. A venous fallback or a whole-record placeholder
 cannot provide arterial timing. At least two arterial boundaries are required.
@@ -182,7 +237,10 @@ cannot provide arterial timing. At least two arterial boundaries are required.
   are zero-based consecutive upstroke indices. `beat_duration_s` is their
   difference times `frame_interval_s`. Partial end beats are omitted.
   An interval flagged by `suspected_missed_beat` keeps its position and
-  duration with all six signals set to NaN.
+  duration with all per-beat signals set to NaN. Continuous data retain
+  those native frames. A missing input to the continuous filter can invalidate
+  that trace. A nonfinite phase sample invalidates harmonic reconstruction
+  for that beat and trace. No values are imputed.
 - Inspect `lumen_mask`, `wall_left_mask` and `wall_right_mask` in EyeFlow's
   lower-left `(x,y)` orientation. Each is the union across segments. Left and
   right refer to the rotated sampling frame. The corresponding

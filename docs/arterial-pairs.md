@@ -85,7 +85,9 @@ conditions together when moving from an earlier build that omitted the
 The root attribute `vessel` identifies the selected class. The root
 `schema` is `eyeflow_arterial_pairs_v1` for arteries or
 `eyeflow_venous_pairs_v1` for veins. Each paired file brings the six
-measurements together in each condition.
+raw per-beat segment measurements together in each condition.
+Continuous, global, filtered and band-limited waveforms remain in the
+individual acquisition files.
 
 Under `subjects/S01`, the shared `branch_ids` and `radius_ids` use the B1 grid.
 `matched_segments[k,r]` marks the reviewed locations and `matches` preserves

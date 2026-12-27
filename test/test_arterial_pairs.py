@@ -26,6 +26,17 @@ ROOT = PATHS.vessel_channels_root("doppler_moments", "artery")
 BAND_ROOT = PATHS.vessel_channels_root("frequency_bands", "artery")
 
 
+def _signals(raw: dict[str, np.ndarray], times: np.ndarray) -> VesselChannels:
+    """Give the other representations distinct values to detect accidental pairing."""
+    frames = int(times[-1]) + 1
+    return VesselChannels(
+        raw, np.arange(97) / 97, np.diff(times) / 100,
+        continuous={k: np.full((frames, *v.shape[2:]), 3, np.float32) for k, v in raw.items()},
+        global_continuous={k: np.full(frames, 7, np.float32) for k in raw},
+        global_per_beat={k: np.full(v.shape[:2], 7, np.float32) for k, v in raw.items()},
+    )
+
+
 def _source(path: Path, exercise: bool, subject: int, *, include_vein: bool = False) -> None:
     beats, branches, radii = (3, 3, 2) if exercise else (2, 2, 3)
     shape = (97, beats, branches, radii)
@@ -37,9 +48,9 @@ def _source(path: Path, exercise: bool, subject: int, *, include_vein: bool = Fa
         values += 100000 * subject + 10000 * exercise
         values[15, 1, 0, 1] = np.nan
         times = np.arange(beats + 1) * (75 if exercise else 90)
-        signals = VesselChannels(
+        signals = _signals(
             {name: values + offset for offset, name in enumerate(CHANNEL_UNITS)},
-            np.arange(97) / 97, np.diff(times) / 100,
+            times,
         )
         rv, left, right = (np.empty(shape[2:], dtype=object) for _ in range(3))
         coverage = np.zeros((5 if exercise else 4, 6), dtype=np.float32)
@@ -55,17 +66,17 @@ def _source(path: Path, exercise: bool, subject: int, *, include_vein: bool = Fa
         missed = np.zeros(beats, dtype=bool)
         fields = pack_vessel_channels(
             signals, VesselMasks(rv, left, right, coverage, 2.0), powers,
-            times, missed, np.arange(branches) + 10, vessel="artery",
+            times, missed, np.arange(branches) + 10, vessel="artery", harmonics=12,
         )
         if include_vein:
             # A different (k,r) grid, branch labels and values in the same file.
-            venous = VesselChannels(
+            venous = _signals(
                 {k: v.swapaxes(2, 3) + 50000 for k, v in signals.per_beat.items()},
-                signals.t, signals.beat_duration_s,
+                times,
             )
             fields.update(pack_vessel_channels(
                 venous, VesselMasks(rv.T, left.T, right.T, coverage, 2.0), powers,
-                times, missed, np.arange(radii) + 20, vessel="vein",
+                times, missed, np.arange(radii) + 20, vessel="vein", harmonics=12,
             ))
         for name, value in fields.items():
             write_value_dataset(source, name, value)
@@ -273,6 +284,7 @@ def test_separate_artery_and_vein_reviews_of_the_same_recordings(tmp_path: Path)
             np.testing.assert_array_equal(subject["matches"], pair["matches"])
             for condition in ("B1", "post_squat"):
                 aligned = subject[condition]
+                assert not ({"Continuous", "Filtered", "BandLimited", "Global"} & set(aligned))
                 edge = DV_ARTERY_MASK_PATH if vessel == "artery" else DV_VEIN_MASK_PATH
                 assert aligned["wall_radius_px"].attrs["reference_edge"] == edge
                 mask = getattr(PATHS.segmentation, vessel).mask

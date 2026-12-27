@@ -1,9 +1,9 @@
-"""Beat-resolved retinal powers and uncorrected arterial and venous channels."""
+"""Continuous and beat-resolved retinal channels for arteries and veins."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -22,11 +22,19 @@ class _Video(Protocol):
 
 @dataclass(frozen=True)
 class VesselChannels:
-    """Signals in (phase, beat, branch, radius) order and their coordinates."""
+    """Raw segment signals and their independently reduced global counterparts.
+
+    Segment axes are (phase, beat, branch, radius) for per_beat and
+    (frame, branch, radius) for continuous. Global arrays omit the two spatial
+    axes. Each dictionary uses sigma, sigma_I, sigma_bkg, R, R_I and R_bkg.
+    """
 
     per_beat: dict[str, np.ndarray]
     t: np.ndarray
     beat_duration_s: np.ndarray
+    continuous: dict[str, np.ndarray] = field(default_factory=dict)
+    global_continuous: dict[str, np.ndarray] = field(default_factory=dict)
+    global_per_beat: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 ArterialChannels = VesselChannels
@@ -84,6 +92,16 @@ def _segment_operator(
     areas = np.asarray([w.sum() for w in coverage]) if coverage else counts
     operator = csr_matrix((data, indices, np.r_[0, counts.cumsum()]), shape=(len(rows), pixels))
     return operator, areas
+
+
+def _union_row(operator: csr_matrix) -> tuple[csr_matrix, np.ndarray]:
+    """Reduce each sampled pixel once, including its native fractional area."""
+    # A pixel shared by annuli has the same coverage in each row. This is 1
+    # for the lumen or the original wall_coverage value for a bilateral strip.
+    pixels, first = np.unique(operator.indices, return_index=True)
+    areas = operator.data[first]
+    union = csr_matrix((areas, pixels, [0, pixels.size]), shape=(1, operator.shape[1]))
+    return union, np.array([areas.sum()])
 
 
 def _means(operator: csr_matrix, areas: np.ndarray, video: np.ndarray) -> np.ndarray:
@@ -153,6 +171,9 @@ def compute_arterial_channels(
     M0 and M2 share the 6–18.3 kHz band. Low and high are mean PSDs over
     3–9 and 9–18 kHz. Consecutive zero-based pulse onsets bound each beat.
     The next onset anchors interpolation and belongs to the next beat only.
+    This single-class entry point reads only the interval bounded by onsets
+    and returns segment per_beat signals. Use compute_vessel_channels for the
+    full recording and global measurements.
     """
     if artery_mask is not None:
         artery_mask = _native_mask("artery", artery_mask, moment0.shape[1:])
@@ -160,6 +181,7 @@ def compute_arterial_channels(
         moment0, moment2, low, high,
         {"artery": _Grid(rv_mask, i_mask, i_weights, artery_mask)},
         background_mask, cycle_boundaries, dt_seconds, phase_count, chunk_frames,
+        full_recording=False,
     )["artery"]
 
 
@@ -174,6 +196,12 @@ def compute_vessel_channels(
     The native masks include every vessel excluded from background interpolation,
     even if no segment grid is available for that class. Only the time coordinates
     and the field and background powers are shared between the sampled grids.
+
+    Continuous channels include every frame, including incomplete beats. Beat
+    channels are evaluated after phase interpolation of the native power means.
+    For each class, global lumen and background means use the union of sampled
+    segment lumen pixels. Global I uses the union of bilateral strips with each
+    pixel's area counted once. All means precede roots and power ratios.
     """
     if not masks or masks.keys() - vessel_masks.keys():
         raise ValueError("Each sampled vessel grid requires its own native vessel mask.")
@@ -190,14 +218,14 @@ def compute_vessel_channels(
             grids[name] = _Grid(grid.rv, grid.wall, grid.wall_weights, vessel)
     return _compute_channels(
         moment0, moment2, low, high, grids, background, cycle_boundaries,
-        dt_seconds, phase_count, chunk_frames,
+        dt_seconds, phase_count, chunk_frames, full_recording=True,
     )
 
 
 def _compute_channels(
     moment0: _Video, moment2: _Video, low: _Video, high: _Video,
     grids: Mapping[str, _Grid], background_mask: np.ndarray, cycle_boundaries: np.ndarray,
-    dt_seconds: float, phase_count: int, chunk_frames: int,
+    dt_seconds: float, phase_count: int, chunk_frames: int, *, full_recording: bool,
 ) -> dict[str, VesselChannels]:
     shape = moment0.shape
     if len(shape) != 3 or not all(shape) or any(
@@ -223,7 +251,7 @@ def _compute_channels(
     lumen_rows: list[tuple[csr_matrix, np.ndarray]] = []
     wall_rows: list[tuple[csr_matrix, np.ndarray]] = []
     slices: dict[str, slice] = {}
-    n_segments = 0
+    n_rows = 0
     for name, grid in grids.items():
         if grid.rv.ndim != 2 or not grid.rv.size or grid.inner.shape != grid.rv.shape:
             raise ValueError("RV and I require matching nonempty (branch, radius) grids.")
@@ -240,8 +268,13 @@ def _compute_channels(
                 raise ValueError(f"Lumen and inner strips must be inside the {name} mask.")
         lumen_rows.append((rv, rv_area))
         wall_rows.append((inner, inner_area))
-        slices[name] = slice(n_segments, n_segments + grid.rv.size)
-        n_segments += grid.rv.size
+        slices[name] = slice(n_rows, n_rows + grid.rv.size)
+        n_rows += grid.rv.size
+        if full_recording:
+            # One global row immediately follows this class's segment rows.
+            lumen_rows.append(_union_row(rv))
+            wall_rows.append(_union_row(inner))
+            n_rows += 1
 
     def stack(rows: list[tuple[csr_matrix, np.ndarray]]) -> tuple[csr_matrix, np.ndarray]:
         if len(rows) == 1:
@@ -262,19 +295,25 @@ def _compute_channels(
     weights = remainder.ravel() / phase_count
     suffixes = ("", "_bkg", "_I")
     signals = {
-        name + suffix: np.empty((left.size, n_segments), dtype=np.float32)
+        name + suffix: np.empty((left.size, n_rows), dtype=np.float32)
         for name in ("sigma", "R") for suffix in suffixes
     }
+
+    continuous = {}
+    first, last = int(boundaries[0]), int(boundaries[-1]) + 1
+    if full_recording:
+        first, last = 0, shape[0]
+        continuous = {key: np.empty((shape[0], n_rows), dtype=np.float32) for key in signals}
 
     # Carry just one reduced frame across chunk boundaries. Each native frame
     # is read once per video, regardless of beat length and segment count.
     previous = None
     cursor = 0
-    for start in range(int(boundaries[0]), int(boundaries[-1]) + 1, chunk_frames):
-        stop = min(start + chunk_frames, int(boundaries[-1]) + 1)
+    for start in range(first, last, chunk_frames):
+        stop = min(start + chunk_frames, last)
         selection = slice(start, stop)
         field = np.mean(moment0[selection], axis=(1, 2), dtype=np.float64)
-        powers = np.empty((stop - start, 3, 3, n_segments), dtype=np.float64)
+        powers = np.empty((stop - start, 3, 3, n_rows), dtype=np.float64)
         for channel, source in enumerate((moment2, low, high)):
             frames = np.asarray(source[selection])
             powers[:, channel, 0] = _means(rv, rv_area, frames)
@@ -282,6 +321,11 @@ def _compute_channels(
             for index, frame in enumerate(frames):
                 filled = _interpolate_power(frame, mask)
                 powers[index, channel, 1] = _means(rv, rv_area, filled[None])[0]
+        if full_recording:
+            for region, suffix in enumerate(suffixes):
+                m2, pl, ph = powers[:, :, region].swapaxes(0, 1)
+                continuous["sigma" + suffix][selection] = _ratio(m2, field[:, None], sigma=True)
+                continuous["R" + suffix][selection] = _ratio(ph, pl, sigma=False)
         base = start
         if previous is not None:
             base -= 1
@@ -312,6 +356,17 @@ def _compute_channels(
             },
             t=phase,
             beat_duration_s=durations,
+            continuous={
+                key: data[:, slices[name]].reshape(shape[0], *grid.rv.shape)
+                for key, data in continuous.items()
+            },
+            global_continuous={
+                key: data[:, slices[name].stop] for key, data in continuous.items()
+            },
+            global_per_beat={
+                key: data[:, slices[name].stop].reshape(intervals.size, phase_count).T
+                for key, data in signals.items()
+            } if full_recording else {},
         )
         for name, grid in grids.items()
     }

@@ -5,6 +5,7 @@ import pytest
 
 from calculations.arterial_channels import compute_arterial_channels, compute_vessel_channels
 from calculations.topology.arterial_masks import VesselMasks
+from calculations.vessel_channel_variants import channel_waveforms
 
 
 def _case():
@@ -254,10 +255,12 @@ def _two_vessels():
     )
 
 
-def test_artery_and_vein_use_separate_grids_and_one_pass_on_the_same_beat_clock(monkeypatch):
+@pytest.mark.parametrize("chunk", [1, 2, 5, 8])
+def test_artery_and_vein_use_separate_grids_and_one_pass_on_the_same_beat_clock(monkeypatch, chunk):
     from calculations import arterial_channels
 
     videos, masks, vessels, options = _two_vessels()
+    options.update(chunk_frames=chunk, cycle_boundaries=np.array([1, 3, 5]))
     expected = {
         name: compute_arterial_channels(
             *videos, rv_mask=grid.rv, i_mask=grid.wall, i_weights=grid.wall_weights,
@@ -277,14 +280,31 @@ def test_artery_and_vein_use_separate_grids_and_one_pass_on_the_same_beat_clock(
     monkeypatch.setattr(arterial_channels, "_interpolate_power", count_fills)
     sources = [_TracedVideo(v, options["chunk_frames"]) for v in videos]
     results = compute_vessel_channels(*sources, masks=masks, vessel_masks=vessels, **options)
-    assert all(v.read == list(range(1, 7)) for v in sources)
-    assert fills == 3 * 6  # one M2, LF and HF fill per native frame
+    # Both incomplete tails are included, even with one-frame chunks.
+    assert all(v.read == list(range(7)) for v in sources)
+    assert fills == 3 * 7  # one M2, LF and HF fill per native frame
     for name in ("artery", "vein"):
         np.testing.assert_array_equal(results[name].t, expected[name].t)
         np.testing.assert_array_equal(results[name].beat_duration_s, expected[name].beat_duration_s)
+        signals = results[name]
         for channel, values in expected[name].per_beat.items():
-            np.testing.assert_array_equal(results[name].per_beat[channel], values)
+            np.testing.assert_array_equal(signals.per_beat[channel], values)
+            assert signals.continuous[channel].shape == (7, *masks[name].rv.shape)
+            assert signals.global_continuous[channel].shape == (7,)
+            assert signals.global_per_beat[channel].shape == (97, 2)
+            for raw in (signals.continuous, signals.global_continuous, signals.global_per_beat):
+                assert raw[channel].dtype == np.float32
+            np.testing.assert_array_equal(signals.continuous[channel][[1, 3]], values[0])
+            np.testing.assert_array_equal(
+                signals.global_continuous[channel][[1, 3]], signals.global_per_beat[channel][0],
+            )
 
+    # Only the first venous segment has bilateral support. Its time-varying
+    # inner measurement must remain independent of arterial power.
+    native = np.sqrt(np.arange(1, 8) * (9 * 2 + 16) / 3)
+    np.testing.assert_allclose(results["vein"].continuous["sigma_I"][:, 0, 0], native)
+    np.testing.assert_allclose(results["vein"].global_continuous["sigma_I"], native)
+    np.testing.assert_allclose(results["artery"].global_continuous["sigma_I"], np.sqrt(8.5))
     vein = results["vein"].per_beat
     assert vein["sigma"].shape == (97, 2, 2, 1)
     # First beat starts at frame 1. Its M2 scale is twice the base value.
@@ -311,3 +331,108 @@ def test_vessel_grids_validate_ownership_and_exclude_unsampled_classes_from_back
     options["background_mask"] = vessels["vein"]
     with pytest.raises(ValueError, match="entire artery mask"):
         compute_vessel_channels(*videos, masks={"vein": masks["vein"]}, vessel_masks=vessels, **options)
+
+
+def test_global_unions_count_overlapping_pixels_once_and_interpolate_powers_before_ratios():
+    videos, masks, vessels, options = _two_vessels()
+    grid = masks["artery"]
+    grid.rv[0, 0] = np.array([8, 9, 10])
+    grid.rv[0, 1] = np.array([9, 10, 11])
+    grid.wall_right[0, 0] = grid.wall_left[0, 1] = np.array([10])
+    grid.wall_right[0, 1] = np.array([11])
+    grid.wall_coverage.flat[10] = .25
+    # The unsampled arterial pixel at 20 must not enter the global reduction.
+    videos[1][:, 2, 6] = 900e6
+    videos[3][:, 2, 6] = 900
+    for video, factor in zip(videos, (2, 4, 2, 3)):
+        video[2] *= factor
+    signals = compute_vessel_channels(
+        *videos, masks=masks, vessel_masks=vessels, phase_count=4, **options,
+    )["artery"]
+    reference = {
+        "sigma": np.sqrt((3 + 12 + 27 + 48) / (4 * 3)),
+        "sigma_I": np.sqrt((3 + .25 * 27 + 48) / (2.25 * 3)),
+        "sigma_bkg": 2.,
+        "R": 28 / 15,
+        "R_I": (5 + .25 * 11 + 8) / (1 + .25 * 4 + 8),
+        "R_bkg": 10 / 4,
+    }
+    for key, base in reference.items():
+        native = signals.global_continuous[key]
+        np.testing.assert_allclose(native[[0, 1, 3, 4, 5, 6]], base)
+        whole, halfway = (np.sqrt(4 / 2), np.sqrt(2.5 / 1.5)) if key.startswith("sigma") else (3 / 2, 2 / 1.5)
+        np.testing.assert_allclose(native[2], base * whole)
+        # Phase 1/4 is at frame 1.5, across a chunk boundary.
+        expected = base * np.array([1., halfway, whole, halfway])
+        np.testing.assert_allclose(signals.global_per_beat[key][:, 0], expected)
+        np.testing.assert_allclose(signals.global_per_beat[key][:, 1], base)
+
+
+def test_global_background_uses_unique_lumen_pixels_including_unilateral_segments():
+    videos, masks, vessels, options = _two_vessels()
+    masks["artery"].rv[0, 1] = np.array([8, 9, 20])  # overlaps [8, 9, 10, 11]
+    y, x = np.indices(vessels["artery"].shape)
+    videos[1][:] = (2 + x + y) * 1e6
+    videos[2][:] = 4 + x
+    videos[3][:] = 10 + y
+    artery = compute_vessel_channels(*videos, masks=masks, vessel_masks=vessels, **options)["artery"]
+    union = np.empty((1, 1), dtype=object)
+    union[0, 0] = np.array([8, 9, 10, 11, 20])
+    reference = compute_arterial_channels(*videos, rv_mask=union, i_mask=union, **options)
+    for channel in ("sigma_bkg", "R_bkg"):
+        expected = reference.per_beat[channel][:, :, 0, 0]
+        np.testing.assert_array_equal(artery.global_per_beat[channel], expected)
+        np.testing.assert_allclose(artery.global_continuous[channel], expected[0, 0])
+
+
+def test_global_missing_support_stays_local_to_the_affected_vessel_region_and_time():
+    videos, masks, vessels, options = _two_vessels()
+    masks["vein"].wall_right[0, 0] = np.empty(0, np.intp)
+    videos[1][2, 1, 2] = np.nan  # artery only, outside its wall
+    videos[2][0, 3] = 0  # first incomplete frame
+    signals = compute_vessel_channels(*videos, masks=masks, vessel_masks=vessels, phase_count=4, **options)
+    artery, vein = signals["artery"], signals["vein"]
+    for key in ("sigma_I", "R_I"):
+        assert np.isnan(vein.global_continuous[key]).all()
+        assert np.isnan(vein.global_per_beat[key]).all()
+        assert np.isfinite(artery.global_continuous[key]).all()
+    assert np.isnan(vein.continuous["R"][0, 0, 0])
+    assert np.isfinite(vein.global_continuous["R"][0])  # second segment still has positive LF
+    assert np.isnan(artery.global_continuous["sigma"][2])
+    np.testing.assert_array_equal(np.isnan(artery.global_per_beat["sigma"][:, 0]), [False, True, True, True])
+    assert np.isfinite(artery.global_per_beat["sigma"][:, 1]).all()
+    assert np.isfinite(vein.global_per_beat["sigma"]).all()
+    assert np.isfinite(artery.global_per_beat["sigma_bkg"]).all()
+
+
+def test_short_trace_and_exact_anchors_do_not_bridge_missing_samples():
+    # A short native series passes through EyeFlow's Butterworth helper unchanged.
+    native = np.arange(9, dtype=np.float32)
+    native[1] = np.nan
+    per_beat = np.array([[0, 4], [np.nan, 5], [2, 6], [3, 7]], dtype=np.float32)
+    raw, filtered = channel_waveforms(
+        native, per_beat, boundaries=np.array([0, 4, 8], dtype=np.uint64),
+        missed=np.array([False, False]), dt_seconds=.01, cutoff_hz=15., harmonics=0,
+    )
+    np.testing.assert_array_equal(filtered.continuous, native)
+    np.testing.assert_array_equal(filtered.per_beat, per_beat)
+    for result in (raw, filtered):
+        assert np.isnan(result.band_limited[:, 0]).all()
+        np.testing.assert_allclose(result.band_limited[:, 1], 5.5)
+
+
+def test_magnitude_reconstruction_uses_each_beat_and_keeps_raw_input_intact():
+    # For 2 + cos(theta), the one-harmonic analytic signal is 2 + exp(i theta).
+    angle = 2 * np.pi * np.arange(97) / 97
+    per_beat = np.stack((2 + np.cos(angle), 5 + np.cos(angle)), axis=1).astype(np.float32)
+    before = per_beat.copy()
+    raw, filtered = channel_waveforms(
+        np.full(101, 3, np.float32), per_beat, boundaries=np.array([0, 51, 100]),
+        missed=np.array([False, True]), dt_seconds=.01, cutoff_hz=15., harmonics=1,
+    )
+    np.testing.assert_allclose(raw.band_limited[:, 0], np.sqrt(5 + 4 * np.cos(angle)), atol=1e-6)
+    np.testing.assert_allclose(filtered.band_limited[:, 0], 3, atol=1e-6)
+    for result in (raw, filtered):
+        assert np.isnan(result.per_beat[:, 1]).all()
+        assert np.isnan(result.band_limited[:, 1]).all()
+    np.testing.assert_array_equal(per_beat, before)

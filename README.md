@@ -106,13 +106,14 @@ Timing and pixel-pitch metadata are also required by calibrated products.
 See [data contracts](docs/data-contracts.md) for the main input/output rules;
 `src/input_output/schema/` owns exact paths and aliases.
 
-## Beat-resolved arterial and venous measurements
+## Arterial and venous spectral measurements
 
 Select [arterial_channels](docs/arterial-channels.md) to export six measurements
-per vessel class under `Velocity/PerBeat/Segments/Raw/{Artery,Vein}`. Spectral
-widths are in `ProcessingMoments` and power ratios are in `ProcessingBandRatio`.
-The [pairing tool](docs/arterial-pairs.md) aligns reviewed B1 and post-squat
-segments for each class while keeping beats separate.
+per vessel class. Spectral widths are in `ProcessingMoments` and power ratios in
+`ProcessingBandRatio`. Each includes global and segment waveforms under
+`Velocity/Continuous` and `Velocity/PerBeat`, with raw and filtered signals
+and band-limited versions of each beat. The [pairing tool](docs/arterial-pairs.md)
+aligns only the six raw per-beat segment measurements across B1 and post-squat.
 
 ## Velocity estimation
 
