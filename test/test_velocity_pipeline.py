@@ -350,7 +350,9 @@ def test_band_ratio_publishes_signed_rms_velocity_products(
     high[8:, vein] = 0.5
     with h5py.File(hd_path, "w") as hd:
         hd["HD_parameters"] = json.dumps({
-            "sampling_freq": 100, "batch_stride": 1, "pixel_pitch": [20e-6, 20e-6],
+            "sampling_freq": 100, "batch_stride": 1,
+            "pixel_pitch": [21e-6 if pitch_source == "optic_disc" else 20e-6, 20e-6],
+            "band_roles": {"low": HD_BAND_LF_PATH, "high": HD_BAND_HF_PATH},
         })
         hd[HD_BAND_LF_PATH] = low
         hd[HD_BAND_HF_PATH] = high
@@ -394,8 +396,12 @@ def test_band_ratio_publishes_signed_rms_velocity_products(
     band_root = "ProcessingBandRatio"
     with h5py.File(path) as output:
         camera_pitch = output["Meta/PixelPitchCamera_m"]
-        np.testing.assert_allclose(camera_pitch[:], [20e-6, 20e-6])
+        np.testing.assert_allclose(
+            camera_pitch[:], [20e-6, 21e-6 if pitch_source == "optic_disc" else 20e-6],
+        )
         assert camera_pitch.attrs["unit"] == "m"
+        assert camera_pitch.attrs["source_axis_order"] == "yx"
+        assert camera_pitch.attrs["source_axis_order_assumed"]
         used_pitch = output["ImageFeatures/PixelPitchImage_m"]
         expected_pitch = 1.921e-3 / 9 if pitch_source == "optic_disc" else 20e-6
         assert used_pitch[()] == pytest.approx(expected_pitch)

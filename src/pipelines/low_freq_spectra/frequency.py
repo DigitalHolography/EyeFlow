@@ -31,14 +31,15 @@ def write_frequency_bin_table(output, bin_count: int, *, hd=None) -> None:
 
 def pack_frequency_bin_table(output, bin_count: int, *, hd=None) -> dict:
     """Pack calibration for the standard graph handoff/writer contract."""
-    sampling_frequency = read_sampling_frequency_hz(output)
-    if sampling_frequency is None:
+    camera_frequency = read_sampling_frequency_hz(output)
+    if camera_frequency is None:
         Logger.log_warning("Skipping FrequencyBinTable: a positive HD sampling frequency is required.")
         return {}
     try:
         if hd is None:
             raise ValueError("HD batch_size and spectrogram export metadata are required.")
         parameters = hd.spectrogram_frequency_parameters(bin_count)
+        sampling_frequency, rate_attrs = hd.spectral_sampling(camera_frequency)
     except (KeyError, TypeError, ValueError) as exc:
         Logger.log_warning(f"Skipping FrequencyBinTable: {exc}")
         return {}
@@ -57,7 +58,8 @@ def pack_frequency_bin_table(output, bin_count: int, *, hd=None) -> dict:
         source_path=f"/{HD_SPECTOGRAMS_PATH}",
         source_bin_count=bin_count,
         sampling_frequency_hz=sampling_frequency,
-        sampling_frequency_source_path="/" + schema.sampling_frequency_hz,
+        sampling_frequency_source_path="/" + schema.spectral_sampling_frequency_hz,
+        **rate_attrs,
         **parameters,
         frequency_bin_spacing_khz=frequency_bin_spacing_khz(bin_count, sampling_frequency, **calibration),
         frequency_calibration="mean_of_contiguous_fft_samples",
@@ -65,7 +67,15 @@ def pack_frequency_bin_table(output, bin_count: int, *, hd=None) -> dict:
         bin_domain_split_index=int(np.count_nonzero(frequencies >= 0)),
         definition="mean signed FFT frequency in kHz of the original samples contributing to each HD plane",
     )
-    return {schema.spectrograms_frequency_bin_table: (frequencies, attrs)}
+    return {
+        schema.spectral_sampling_frequency_hz: (
+            sampling_frequency, {
+                **rate_attrs, "unit": "Hz",
+                "camera_sampling_frequency_source_path": "/" + schema.sampling_frequency_hz,
+            },
+        ),
+        schema.spectrograms_frequency_bin_table: (frequencies, attrs),
+    }
 
 
 def read_frequency_bin_table(output, bin_count: int | None = None):
@@ -81,6 +91,9 @@ def read_frequency_bin_table(output, bin_count: int | None = None):
     if source.attrs.get("frequency_calibration") != "mean_of_contiguous_fft_samples":
         return None
     if "fft_bin_count" not in source.attrs or "frequency_binning_factor" not in source.attrs:
+        return None
+    fs = source.attrs.get("sampling_frequency_hz")
+    if not isinstance(fs, (int, float, np.integer, np.floating)) or not np.isfinite(fs) or fs <= 0:
         return None
     return source
 

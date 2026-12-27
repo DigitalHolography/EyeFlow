@@ -106,7 +106,7 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
                 del hd["HD_parameters"]
                 hd.create_dataset(
                     "HD_parameters",
-                    data=json.dumps({"pixel_pitch": [20e-6, 21e-6]}),
+                    data=json.dumps({"pixel_pitch": [20e-6, 21e-6], "pixel_pitch_order": "xy"}),
                 )
             with h5py.File(hd_source, "r") as hd:
                 source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
@@ -114,6 +114,20 @@ class DopplerViewCompatibilityTests(unittest.TestCase):
                 self.assertEqual((20e-6, 21e-6), pitch.xy_m)
                 with self.assertRaisesRegex(ValueError, "approximately equal"):
                     _ = pitch.isotropic_m
+
+    def test_hd_camera_pitch_defaults_to_yx_and_rejects_unknown_order(self) -> None:
+        for extra in ({}, {"pixel_pitch_order": "yx"}, {"pixel_pitch_order": "other"}):
+            with self.subTest(extra=extra), self._source_pair() as (hd_path, _):
+                with h5py.File(hd_path, "w") as hd:
+                    hd["HD_parameters"] = json.dumps({"pixel_pitch": [6e-6, 4e-6], **extra})
+                    source = HolodopplerSource(RawH5SourceReader(h5file=hd, label="HD"))
+                    if extra.get("pixel_pitch_order") == "other":
+                        with self.assertRaisesRegex(ValueError, "pixel_pitch_order"):
+                            source.pixel_pitch()
+                    else:
+                        pitch = source.pixel_pitch()
+                        self.assertEqual(pitch.xy_m, (4e-6, 6e-6))
+                        self.assertEqual(pitch.hd_axis_order, extra.get("pixel_pitch_order"))
 
     def test_velocity_analysis_uses_one_coherent_raw_moment_mode(
         self,

@@ -180,6 +180,7 @@ class EyeFlowOutputPaths:
     pixel_pitch_camera_m: str
     app_versions: str
     sampling_frequency_hz: str
+    spectral_sampling_frequency_hz: str
     blood_volume_rate: BloodVolumeRateOutputPaths
     spectrograms_frequency_bin_table: str
     spectrograms_spatial_average: str
@@ -418,6 +419,7 @@ EYEFLOW_V2_OUTPUT = EyeFlowOutputPaths(
     pixel_pitch_camera_m="Meta/PixelPitchCamera_m",
     app_versions="Meta/AppVersions",
     sampling_frequency_hz="Meta/SamplingFrequencyHz/value",
+    spectral_sampling_frequency_hz="Meta/SpectralSamplingFrequencyHz/value",
     blood_volume_rate=_blood_volume_rate_paths("ProcessingMoments/BloodVolumeRate"),
     spectrograms_frequency_bin_table="ProcessingSpectrograms/FrequencyBinTable",
     spectrograms_spatial_average="ProcessingSpectrograms/Global/SpatialAverage",
